@@ -6,7 +6,7 @@ import { useI18n } from "vue-i18n";
 import { useTablePagination } from "@/composables/useTablePagination";
 import {
   NCard, NDataTable, NSpace, NIcon, NButton, NModal, NForm, NFormItem,
-  NInput, NPopconfirm, NInputNumber, NTooltip,
+  NInput, NPopconfirm, NInputNumber, NSelect, NTooltip,
   useMessage, type DataTableColumns, type DataTableRowKey,
 } from "naive-ui";
 import {
@@ -55,6 +55,7 @@ const { options: customerOptions, ensureLoaded: ensureCustomerOptsLoaded } = use
 const msg = useMessage();
 const rows = ref<Location[]>([]);
 import { useTableQuickFilter } from "@/composables/useTableQuickFilter";
+import { apiErrMsg } from "@/api/client";
 const { query: filterQ, filtered: filteredRows } = useTableQuickFilter(rows);
 const pin = usePinned("locations");
 const displayRows = computed(() => pin.sortPinnedFirst(filteredRows.value));
@@ -107,7 +108,7 @@ async function doBulkDelete() {
 async function refresh() {
   loading.value = true;
   try { rows.value = (await listLocations()).items; }
-  catch { msg.error(t("errors.network")); }
+  catch (e) { msg.error(apiErrMsg(e)); }
   finally { loading.value = false; }
 }
 function openCreate() {
@@ -131,7 +132,7 @@ async function submit() {
     const payload = {
       name: form.value.name,
       address: form.value.address || undefined,
-      description: form.value.description || undefined,
+      description: form.value.description ?? "",
       latitude: form.value.latitude,
       longitude: form.value.longitude,
       customer_id: form.value.customer_id ?? null,
@@ -147,16 +148,17 @@ async function del(r: Location) {
   catch (e: any) { msg.error(e?.response?.data?.detail ?? t("errors.server")); }
 }
 
-const { visibleKeys, setVisible, reset } = useColumnPrefs(
+const { visibleKeys, setVisible, reset, order, setOrder, orderColumns } = useColumnPrefs(
   "locations",
-  ["name", "customer_name", "address", "coords", "description", "rack_count", "device_count", "actions"],
-  ["name", "customer_name", "address", "coords", "description", "rack_count", "device_count", "actions"],
+  ["name", "customer_name", "coords", "address", "description", "rack_count", "device_count", "actions"],
+  ["name", "customer_name", "coords", "address", "description", "rack_count", "device_count", "actions"],
 );
+// 選單順序與表格欄位一致：拖拉排序以選單上看到的順序為準
 const columnPickerItems = computed(() => [
   { key: "name", label: t("cols.name") },
   { key: "customer_name", label: t("cols.unit") },
-  { key: "address", label: t("cols.address") },
   { key: "coords", label: t("cols.coords") },
+  { key: "address", label: t("cols.address") },
   { key: "description", label: t("cols.description") },
   { key: "rack_count", label: t("cols.rack_count") },
   { key: "device_count", label: t("cols.device_count") },
@@ -202,7 +204,7 @@ const allCols = computed<DataTableColumns<Location>>(() => [
   },
 ]);
 const cols = computed<DataTableColumns<Location>>(() =>
-  allCols.value.filter((c: any) => c.type === "selection" || c.key === "actions" || visibleKeys.value.includes(c.key)),
+  orderColumns(allCols.value.filter((c: any) => c.type === "selection" || c.key === "actions" || visibleKeys.value.includes(c.key))),
 );
 onMounted(() => {
   void refresh();
@@ -230,7 +232,8 @@ onMounted(() => {
         {{ t("common.create") }}
       </n-button>
       <ColumnPicker :all="columnPickerItems" :visible="visibleKeys"
-                    @update:visible="setVisible" @reset="reset" />
+                    @update:visible="setVisible" @reset="reset"
+                    :order="order" @update:order="setOrder" />
       <ExportButton :columns="cols" :rows="rows" filename="locations" :title="t('nav.locations')" />
     </n-space>
     <n-space v-if="checkedKeys.length" align="center" style="margin-bottom: 8px; padding: 8px 12px; background: rgba(127,127,127,0.08); border-radius: 6px;">

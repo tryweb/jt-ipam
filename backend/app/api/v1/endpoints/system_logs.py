@@ -30,7 +30,7 @@ from app.api.v1.dependencies import require_admin
 router = APIRouter(prefix="/system/logs", tags=["system-logs"],
                    dependencies=[Depends(require_admin)])
 
-# 可查的服務白名單（label → systemd unit）
+# 可查的服務允許清單（label → systemd unit）
 SERVICES: dict[str, str] = {
     "backend": "jt-ipam-backend",
     "sync": "jt-ipam-sync",
@@ -183,8 +183,7 @@ async def read_logs(
             dc_svc = _DOCKER_SERVICES.get(service, "backend")
             return {"service": service, "unit": dc_svc, "lines": lines, "text": text}
         raise HTTPException(status_code=503, detail="journalctl not available")
-
-    # systemd 主機：journalctl
+    # 不經 shell；固定參數 + 允許清單 unit + 整數 lines
     proc = await asyncio.create_subprocess_exec(
         journalctl, "-u", unit, "-n", str(lines), "--no-pager", "--output", "short-iso",
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,

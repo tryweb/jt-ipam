@@ -20,10 +20,12 @@ import { autoSort } from "@/composables/useTableSort";
 import ColumnPicker from "@/components/ColumnPicker.vue";
 import { useColumnPrefs } from "@/composables/useColumnPrefs";
 import { useTablePagination } from "@/composables/useTablePagination";
+import { apiErrMsg } from "@/api/client";
 const { t } = useI18n();
 const pg = useTablePagination();
 
-const { visibleKeys: grpVis, setVisible: grpSet, reset: grpReset } = useColumnPrefs(
+const { visibleKeys: grpVis, setVisible: grpSet, reset: grpReset,
+  order: grpOrder, setOrder: grpSetOrder, orderColumns: grpOrderCols } = useColumnPrefs(
   "groups",
   ["name", "description", "member_count", "is_builtin", "actions"],
   ["name", "description", "member_count", "is_builtin", "actions"],
@@ -58,7 +60,7 @@ async function refresh() {
     const res = await listGroups(200, 0);
     rows.value = res.items;
     total.value = res.total;
-  } catch { msg.error(t("errors.network")); }
+  } catch (e) { msg.error(apiErrMsg(e)); }
   finally { loading.value = false; }
 }
 
@@ -95,14 +97,14 @@ async function openMembers(g: Group) {
   await loadMembers();
   if (allUsers.value.length === 0) {
     try { allUsers.value = (await listUsers("", "", 500, 0)).items; }
-    catch { msg.error(t("errors.network")); }
+    catch (e) { msg.error(apiErrMsg(e)); }
   }
 }
 async function loadMembers() {
   if (!membersGroup.value) return;
   membersLoading.value = true;
   try { members.value = await listGroupMembers(membersGroup.value.id); }
-  catch { msg.error(t("errors.network")); }
+  catch (e) { msg.error(apiErrMsg(e)); }
   finally { membersLoading.value = false; }
 }
 async function add() {
@@ -167,7 +169,7 @@ const allColumns = computed<DataTableColumns<Group>>(() => autoSort([
 ]));
 
 const columns = computed<DataTableColumns<Group>>(() =>
-  allColumns.value.filter((c: any) => grpVis.value.includes(c.key)),
+  grpOrderCols(allColumns.value.filter((c: any) => grpVis.value.includes(c.key))),
 );
 
 onMounted(() => { void refresh(); });
@@ -191,7 +193,8 @@ onMounted(() => { void refresh(); });
         {{ t("common.create") }}
       </n-button>
       <ColumnPicker :all="grpPicker" :visible="grpVis"
-                    @update:visible="grpSet" @reset="grpReset" />
+                    @update:visible="grpSet" @reset="grpReset"
+                    :order="grpOrder" @update:order="grpSetOrder" />
       <span style="opacity: 0.6">{{ t("common.total_n", { n: total }) }}</span>
     </n-space>
     <n-data-table :columns="columns" :data="rows" :loading="loading" :bordered="false" :scroll-x="716" :pagination="pg">

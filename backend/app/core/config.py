@@ -24,7 +24,7 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 Environment = Literal["development", "staging", "production"]
 Theme = Literal["light", "dark", "auto"]
-Locale = Literal["zh-TW", "en-US"]
+Locale = Literal["zh-TW", "en-US", "ja-JP"]
 SameSite = Literal["lax", "strict", "none"]
 TlsMode = Literal["nginx", "direct", "docker-compose"]
 
@@ -92,6 +92,20 @@ class Settings(BaseSettings):
     # 過多會互相拖慢，故設上限。0 = 不限。
     rdp_max_sessions: int = 5
 
+    # ── 相容 RustDesk 的網頁連線（docs/SPEC_RUSTDESK_WEBCLIENT_zh-TW.md）──
+    # 後端只轉送密文（不解碼畫面），一條連線很輕；上限是防止拿來當無限制的轉送通道。0 = 不限。
+    rustdesk_web_max_sessions: int = 20
+    rustdesk_web_max_sessions_per_user: int = 3
+    # 規格 7.8：受控端以「jt-ipam 後端的 IP」計算密碼錯誤次數（所有使用者共用），錯 6 次／分鐘或累計 30 次
+    # 就把整台 jt-ipam 鎖在外面。所以後端要自己先擋：每位使用者、每台受控端的失敗次數上限。
+    rustdesk_web_fail_per_minute: int = 3
+    rustdesk_web_fail_per_day: int = 10
+
+    # ── guacd（RDP／VNC／SSH 主控台的選用引擎，見 app/services/guacd.py）──
+    # 只能是本機：guacd 的埠沒有任何驗證，綁到別的介面等於開放任何人拿它當跳板。
+    guacd_host: str = "127.0.0.1"
+    guacd_port: int = 4822
+
     # ── Redis ──
     redis_host: str = "redis"
     redis_port: int = 6379
@@ -103,6 +117,8 @@ class Settings(BaseSettings):
     rate_limit_default: str = "100/minute"
     rate_limit_auth: str = "10/minute"
     rate_limit_api_token: str = "600/minute"  # noqa: S105 — 限流字串，非密碼/令牌
+    # 代理端點逐代理限流（掃描代理逐子網路回報＋輪詢＋長輪詢，一般遠低於此；擋迴圈與濫用）
+    rate_limit_agent: str = "1200/minute"
     rate_limit_ai: str = "20/minute"   # LLM 推論昂貴，專屬較嚴格限流（防 DoS / 拖垮）
 
     # ── SSRF Allowlist (A10) ──
@@ -110,7 +126,7 @@ class Settings(BaseSettings):
     # AdGuard/DNS/Ollama…）本來就在內網，關掉會讓多數部署開箱不能用。loopback /
     # link-local / cloud-metadata(169.254.169.254) 仍由 safe_http 硬擋、不受此旗標影響。
     # ⚠️ 取捨：被攻陷的 admin 帳號可藉整合 URL 對內網其他服務發請求（橫向移動面）。
-    # 若部署不需打私網，設 false 並用 outbound_allow_cidrs 白名單各整合目標網段收斂。
+    # 若部署不需打私網，設 false 並用 outbound_allow_cidrs 允許清單各整合目標網段收斂。
     outbound_allow_cidrs: Annotated[list[str], NoDecode, Field(default_factory=list)]
     outbound_allow_hosts: Annotated[list[str], NoDecode, Field(default_factory=list)]
     outbound_allow_private: bool = True
@@ -119,6 +135,13 @@ class Settings(BaseSettings):
     # arp_entries 只新增/更新、不會自動回收；定時 sync 會刪掉 last_seen_at 超過此天數的
     # 舊 ARP（含來源 device 被刪的孤兒 row）。設 0 或負數＝停用清除（永久保留）。
     arp_retention_days: int = 30
+    # FDB「目前仍有效」的時間窗：超過這麼久沒再被看到的條目只算歷史，不參與
+    # 「這個 MAC 現在接在哪個埠」的判斷。LibreNMS 對交換器的輪詢通常以小時計，
+    # 給一天的餘裕；設太短會讓輪詢慢的環境整批失去目前位置。
+    fdb_current_max_age_hours: int = 24
+    # FDB 歷史保留天數（0＝永久）。這張表的價值是「那台機器以前接在哪個埠」，
+    # 所以預設給一年而不是像 ARP 那樣 30 天。
+    fdb_retention_days: int = 365
 
     # ── Graylog ──
     graylog_host: str | None = None
@@ -199,7 +222,12 @@ class Settings(BaseSettings):
     # ── AI / Ollama（語意搜尋；本地推論不外送，符合規格 §11.1）──
     ollama_enabled: bool = False
     ollama_url: str = "http://127.0.0.1:11434"
-    ollama_embedding_model: str = "qwen3-embedding:8b"
+    # 嵌入模型的輸出維度必須等於 embedding_dim（資料庫欄位是 vector(N)）—— 不合的話
+    # 每一筆索引都會失敗，而症狀只有「語意搜尋永遠沒有結果」。原本的預設
+    # qwen3-embedding:8b 回 4096 維，與 768 的欄位對不上，等於出廠就是壞的。
+    # granite-embedding:278m 是 768 維且支援多語系（實測能分辨不同的中文描述，
+    # nomic-embed-text 這類英文專用模型會把不同中文塌成同一個向量）。
+    ollama_embedding_model: str = "granite-embedding:278m"
     ollama_chat_model: str = "gemma4:26b"
     ollama_timeout: float = 90.0  # 大型模型 + 工具結果上下文時 30s 太短會 ReadTimeout
     embedding_dim: int = 768

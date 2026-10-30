@@ -10,12 +10,16 @@ from datetime import datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import String, cast, func, or_, select
+from sqlalchemy import String, and_, case, cast, func, or_, select
+from sqlalchemy.dialects.postgresql import INET
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.dependencies import CurrentUser
 from app.core.db import get_session
+from app.core.sqlin import in_values
 from app.models.ip_change_log import CHANGE_SOURCES, EVENT_TYPES, IPChangeLog
+from app.models.section import Section
+from app.models.subnet import Subnet
 from app.models.user import User
 from app.schemas.base import Paginated
 from app.schemas.ip_change_log import IPChangeLogRead
@@ -31,12 +35,18 @@ async def list_ip_changes(
     q: str | None = Query(None, max_length=128, description="模糊搜尋 IP / 欄位 / 新舊值"),
     ip_id: uuid.UUID | None = Query(None),
     subnet_id: uuid.UUID | None = Query(None),
+    section_id: uuid.UUID | None = Query(None, description="該區段底下所有子網路"),
+    customer_id: uuid.UUID | None = Query(None,
+        description="該單位的子網路（子網路沒設單位時沿用所屬區段的）"),
     event_type: str | None = Query(None),
     source: str | None = Query(None),
     since: datetime | None = Query(None, description="起始時間（含）"),
     until: datetime | None = Query(None, description="結束時間（含）"),
     page: int = Query(1, ge=1, le=10_000),
     page_size: int = Query(50, ge=1, le=500),
+    sort: str | None = Query(None, max_length=32,
+        description="created_at（預設）／ip／event_type／field／source／actor"),
+    order: str = Query("desc", pattern="^(asc|desc)$"),
 ) -> Paginated[IPChangeLogRead]:
     stmt = select(IPChangeLog)
     count_stmt = select(func.count()).select_from(IPChangeLog)
@@ -46,11 +56,22 @@ async def list_ip_changes(
 
     def _apply(s: Any) -> Any:
         if sub_vis is not None:
-            s = s.where(IPChangeLog.subnet_id.in_(sub_vis)) if sub_vis else s.where(False)
+            s = s.where(in_values(IPChangeLog.subnet_id, sub_vis)) if sub_vis else s.where(False)
         if ip_id is not None:
             s = s.where(IPChangeLog.ip_id == ip_id)
         if subnet_id is not None:
             s = s.where(IPChangeLog.subnet_id == subnet_id)
+        if section_id is not None:
+            s = s.where(IPChangeLog.subnet_id.in_(
+                select(Subnet.id).where(Subnet.section_id == section_id)))
+        if customer_id is not None:
+            # 子網路自己有設單位就用它；沒設就沿用所屬區段的（側邊選單的「下層繼承單位」
+            # 是同一條規則）。只比對 subnet.customer_id 會漏掉一整批只在區段層設定的站台。
+            s = s.where(IPChangeLog.subnet_id.in_(
+                select(Subnet.id).join(Section, Section.id == Subnet.section_id).where(
+                    or_(Subnet.customer_id == customer_id,
+                        and_(Subnet.customer_id.is_(None),
+                             Section.customer_id == customer_id)))))
         if event_type in EVENT_TYPES:
             s = s.where(IPChangeLog.event_type == event_type)
         if source in CHANGE_SOURCES:
@@ -71,7 +92,22 @@ async def list_ip_changes(
             ))
         return s
 
-    stmt = _apply(stmt).order_by(IPChangeLog.created_at.desc())
+    # 欄位標題排序（使用者 2026-10-12）：伺服器端分頁，排序也要在伺服器做。IP 照位址大小排
+    #（ip_text 是 host(ip) 快照；先確認長得像位址再轉型，萬一有怪資料也不會整個查詢失敗）；
+    # 沒有值的一律排最後；同值時新的在前
+    ip_inet = case((IPChangeLog.ip_text.op("~")(r"^[0-9A-Fa-f:.]+(/[0-9]{1,3})?$"),
+                    cast(IPChangeLog.ip_text, INET)), else_=None)
+    sort_cols: dict[str, Any] = {
+        "created_at": IPChangeLog.created_at, "ip": ip_inet, "event_type": IPChangeLog.event_type,
+        "field": IPChangeLog.field, "source": IPChangeLog.source,
+        "actor": select(User.username).where(User.id == IPChangeLog.actor_user_id).scalar_subquery(),
+    }
+    if sort in sort_cols:
+        col = sort_cols[sort]
+        stmt = _apply(stmt).order_by((col.desc() if order == "desc" else col.asc()).nulls_last(),
+                                     IPChangeLog.created_at.desc(), IPChangeLog.id)
+    else:
+        stmt = _apply(stmt).order_by(IPChangeLog.created_at.desc(), IPChangeLog.id)
     count_stmt = _apply(count_stmt)
 
     total = (await session.execute(count_stmt)).scalar_one()
@@ -84,7 +120,7 @@ async def list_ip_changes(
     name_map: dict[uuid.UUID, str] = {}
     if actor_ids:
         for uid, uname in (await session.execute(
-            select(User.id, User.username).where(User.id.in_(actor_ids))
+            select(User.id, User.username).where(User.id.in_(actor_ids))  # bounded: actors on one page
         )).all():
             name_map[uid] = uname
 

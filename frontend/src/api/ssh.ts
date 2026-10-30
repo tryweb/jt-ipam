@@ -18,6 +18,7 @@ export interface SshCredential {
   has_private_key: boolean;
   last_used_at: string | null;
   created_at: string;
+  device_changed?: boolean;   // 存下之後位址換了設備：不自動帶入（utils/savedCreds）
 }
 export async function listSshCredentials(targetIpId?: string): Promise<SshCredential[]> {
   const { data } = await apiClient.get<SshCredential[]>("/api/v1/ssh-credentials", {
@@ -42,6 +43,8 @@ export interface SshTicket {
   host_key_pinned: boolean;
   default_port: number;
   ttl: number;
+  /** 這次用哪個引擎（系統設定）；`guacd` 時畫面交給 GuacView */
+  engine?: string;
 }
 
 // 換發短期一次性 ticket（之後用它開 WebSocket）。注意帶 /api/v1 首碼。
@@ -52,8 +55,43 @@ export async function requestSshTicket(addressId: string): Promise<SshTicket> {
   return data;
 }
 
+// 清掉記住的主機金鑰（位址換給另一台設備、或對方重新產生金鑰之後）。要子網路寫入權限。
+export async function resetSshHostKey(addressId: string): Promise<{ cleared: boolean }> {
+  const { data } = await apiClient.delete<{ cleared: boolean }>(
+    `/api/v1/addresses/${addressId}/ssh/host-key`,
+  );
+  return data;
+}
+
 // 由 ws_path + ticket 組出完整 WebSocket URL（同源，沿用目前頁面協定/host）。
 export function buildSshWsUrl(wsPath: string, ticket: string): string {
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
   return `${proto}//${window.location.host}${wsPath}?ticket=${encodeURIComponent(ticket)}`;
+}
+
+// ─────────────────── SFTP ───────────────────
+// 與 SSH 同一道權限閘門、同一套 ticket 機制；差別只在 WS 上跑的協定不同。
+
+export interface SftpTicket {
+  ticket: string;
+  ws_path: string;
+  default_port: number;
+  ttl: number;
+}
+
+export interface SftpEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  is_link: boolean;
+  size: number | null;
+  mtime: number | null;
+  mode: string | null;
+}
+
+export async function requestSftpTicket(addressId: string): Promise<SftpTicket> {
+  const { data } = await apiClient.post<SftpTicket>(
+    `/api/v1/addresses/${addressId}/sftp/ticket`,
+  );
+  return data;
 }

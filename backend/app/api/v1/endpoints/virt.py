@@ -7,13 +7,15 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import Field, HttpUrl, field_validator
-from sqlalchemy import func, select
+from sqlalchemy import String, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.dependencies import CurrentUser, require_admin, require_global_read
 from app.core.audit import append_audit
 from app.core.db import get_session
+from app.core.sqlin import in_values
+from app.core.ui_error import detail_of
 from app.models.virt import (
     ProxmoxInstance,
     VirtCluster,
@@ -62,10 +64,21 @@ class VMRead(StrictModel):
     disk_gb: int | None
     primary_ip_id: uuid.UUID | None
     is_template: bool
+    # 客體作業系統（Hyper-V 的 KVP、SCVMM；0222）
+    os_name: str | None = None
+    # CubeCOS／OpenStack 的 project 名稱（同步時寫在說明「project: <名稱>」；其他平台是 null）
+    project: str | None = None
     # 從 VMInterface 帶上來（list_vms 批次填）
     ips: list[str] = []
     macs: list[str] = []
     bridges: list[str] = []
+    # IP 字串 → IPAM 裡那筆位址的 id，讓清單上的 IP 可以直接點過去。
+    # **重疊網段下同一個位址字串會有多筆**（本專案的設計），分不出是哪一筆時
+    # 就不放進來 —— 給錯的連結比沒有連結更糟，因為使用者會信它。
+    ip_links: dict[str, str] = {}
+    # 平台沒回報 IP（Hyper-V 沒裝整合服務、PVE 沒 guest agent），但同步時用網卡 MAC 比對到 IPAM 既有位址
+    # （primary_ip_id）→ 放這裡，畫面標「MAC 比對」，不和平台回報的 ips 混在一起（2026-10-21）
+    ips_by_mac: list[str] = []
 
 
 class VMInterfaceRead(StrictModel):
@@ -83,7 +96,16 @@ class VMInterfaceRead(StrictModel):
         return None if v is None else str(v)
 
 
+def _host_name(url: str) -> str:
+    """API 網址主機名稱的第一段（pve-a.example.net → pve-a；IP 就是整個 IP）。"""
+    from urllib.parse import urlsplit
+    host = urlsplit(url).hostname or url
+    return host if host.replace(".", "").isdigit() else host.split(".")[0]
+
+
 class ProxmoxInstanceCreate(StrictModel):
+    #: 顯示名稱（0228）；留空＝API 網址主機名稱的第一段
+    name: Annotated[str | None, Field(max_length=128)] = None
     cluster_id: uuid.UUID | None = None   # 留空 → 同步時以 PVE 叢集名稱自動建立/指派
     api_url: HttpUrl
     extra_api_urls: list[HttpUrl] = []
@@ -94,9 +116,12 @@ class ProxmoxInstanceCreate(StrictModel):
     enabled: bool = True
     sync_interval_seconds: Annotated[int, Field(ge=60, le=86400)] = 600
     scope_subnet_ids: list[str] | None = None
+    # 信任虛擬化回報的 IP：IPAM 沒有時自動建立（預設關閉；風險見模型註解）
+    auto_create_ips: bool | None = None
 
 
 class ProxmoxInstanceUpdate(StrictModel):
+    name: Annotated[str | None, Field(max_length=128)] = None
     api_url: HttpUrl | None = None
     extra_api_urls: list[HttpUrl] | None = None
     auth_username: Annotated[str | None, Field(min_length=1, max_length=128)] = None
@@ -106,10 +131,13 @@ class ProxmoxInstanceUpdate(StrictModel):
     enabled: bool | None = None
     sync_interval_seconds: Annotated[int | None, Field(ge=60, le=86400)] = None
     scope_subnet_ids: list[str] | None = None
+    # 信任虛擬化回報的 IP：IPAM 沒有時自動建立（預設關閉；風險見模型註解）
+    auto_create_ips: bool | None = None
 
 
 class ProxmoxInstanceRead(StrictModel):
     id: uuid.UUID
+    name: str | None = None
     cluster_id: uuid.UUID | None = None
     api_url: str
     extra_api_urls: list[str] = []
@@ -119,6 +147,8 @@ class ProxmoxInstanceRead(StrictModel):
     enabled: bool
     sync_interval_seconds: int
     scope_subnet_ids: list[str] | None = None
+    # 信任虛擬化回報的 IP：IPAM 沒有時自動建立（預設關閉；風險見模型註解）
+    auto_create_ips: bool | None = None
     last_sync_at: Any
     last_error: str | None
 
@@ -151,7 +181,7 @@ async def list_clusters(
     if cust_ids:
         from app.models.customer import Customer
         cust_names = dict((await session.execute(  # type: ignore[arg-type]
-            select(Customer.id, Customer.name).where(Customer.id.in_(cust_ids))
+            select(Customer.id, Customer.name).where(Customer.id.in_(cust_ids))  # bounded: customers on one page
         )).all())
     items = []
     for r in rows:
@@ -291,12 +321,20 @@ async def list_vms(
     )).scalars().all())
     total = int(await session.scalar(cstmt) or 0)
     items = [VMRead.model_validate(r) for r in rows]
+    # OpenStack 的 VM：project 從說明欄取（services/openstack 寫成「project: <名稱>」）
+    cids = {r.cluster_id for r in rows}
+    if cids:
+        os_clusters = set((await session.execute(select(VirtCluster.id).where(
+            VirtCluster.id.in_(cids), VirtCluster.type == "openstack"))).scalars())  # bounded: 一頁最多 500 台的叢集
+        for it, r in zip(items, rows, strict=True):
+            if r.cluster_id in os_clusters and (r.description or "").startswith("project: "):
+                it.project = (r.description or "")[len("project: "):] or None
 
     # 批次帶上每台 VM/CT 的網卡 IP / MAC / bridge
     vm_ids = [r.id for r in rows]
     if vm_ids:
         ifaces = (await session.execute(
-            select(VMInterface).where(VMInterface.vm_id.in_(vm_ids))
+            select(VMInterface).where(in_values(VMInterface.vm_id, vm_ids))
             .order_by(VMInterface.name)
         )).scalars().all()
         by_vm: dict[uuid.UUID, dict[str, list[str]]] = {}
@@ -312,6 +350,32 @@ async def list_vms(
             d = by_vm.get(it.id)  # type: ignore[assignment]
             if d:
                 it.ips, it.macs, it.bridges = d["ips"], d["macs"], d["bridges"]
+
+        # 一次把這一頁用到的 IP 解析成 IPAM 位址 id（不要逐台查）。
+        # 同一個字串對到多筆就整個不給 —— 重疊網段是本專案的核心情境。
+        from app.models.address import IPAddress as _IPA
+        wanted = {ip for it in items for ip in it.ips}
+        if wanted:
+            seen: dict[str, list[str]] = {}
+            for aid, ahost in (await session.execute(
+                select(_IPA.id, func.host(_IPA.ip)).where(in_values(func.host(_IPA.ip), wanted, type_=String()))
+            )).all():
+                seen.setdefault(str(ahost), []).append(str(aid))
+            unique = {ip: ids[0] for ip, ids in seen.items() if len(ids) == 1}
+            for it in items:
+                it.ip_links = {ip: unique[ip] for ip in it.ips if ip in unique}
+
+        # 沒有回報 IP、但已經關聯到 IPAM 位址的：直接用那筆位址（同步時 MAC 唯一比對到才會設）
+        need = {it.primary_ip_id for it in items if not it.ips and it.primary_ip_id}
+        if need:
+            hosts = dict((await session.execute(
+                select(_IPA.id, func.host(_IPA.ip)).where(in_values(_IPA.id, list(need)))
+            )).all())
+            for it in items:
+                h = hosts.get(it.primary_ip_id) if not it.ips and it.primary_ip_id else None
+                if h:
+                    it.ips_by_mac = [str(h)]
+                    it.ip_links = {**it.ip_links, str(h): str(it.primary_ip_id)}
 
     return Paginated[VMRead](items=items, total=total, page=page, page_size=page_size)
 
@@ -343,6 +407,7 @@ async def create_proxmox(
         if cluster is None:
             raise HTTPException(400, detail="Invalid cluster_id")
     obj = ProxmoxInstance(
+        name=(payload.name or "").strip() or _host_name(str(payload.api_url)),
         cluster_id=payload.cluster_id,
         api_url=str(payload.api_url).rstrip("/"),
         extra_api_urls=("\n".join(str(u).rstrip("/") for u in payload.extra_api_urls)
@@ -353,6 +418,7 @@ async def create_proxmox(
         enabled=payload.enabled,
         sync_interval_seconds=payload.sync_interval_seconds,
         scope_subnet_ids=payload.scope_subnet_ids,
+        auto_create_ips=bool(payload.auto_create_ips),
     )
     session.add(obj)
     await session.flush()
@@ -372,7 +438,7 @@ async def create_proxmox(
         actor_ip=request.client.host if request.client else None,
         actor_user_agent=request.headers.get("user-agent"),
         object_type="proxmox_instance", object_id=str(obj.id), action="create",
-        diff={"api_url": obj.api_url, "auth_username": obj.auth_username,
+        diff={"name": obj.name, "api_url": obj.api_url, "auth_username": obj.auth_username,
               "auth_token_id": obj.auth_token_id},
         request_id=getattr(request.state, "request_id", None),
     )
@@ -388,7 +454,7 @@ async def list_proxmox(
     page: int = Query(1, ge=1, le=10_000), page_size: int = Query(50, ge=1, le=500),
 ) -> Paginated[ProxmoxInstanceRead]:
     rows = list((await session.execute(
-        select(ProxmoxInstance).order_by(ProxmoxInstance.api_url)
+        select(ProxmoxInstance).order_by(ProxmoxInstance.name, ProxmoxInstance.api_url)
         .offset((page - 1) * page_size).limit(page_size)
     )).scalars().all())
     total = int(await session.scalar(select(func.count()).select_from(ProxmoxInstance)) or 0)
@@ -412,11 +478,13 @@ async def update_proxmox(
     secret = data.pop("token_secret", None)
     if "api_url" in data and data["api_url"] is not None:
         obj.api_url = str(data["api_url"]).rstrip("/")
+    if "name" in data:
+        obj.name = (data["name"] or "").strip() or _host_name(obj.api_url)
     if "extra_api_urls" in data:
         urls = data["extra_api_urls"] or []
         obj.extra_api_urls = "\n".join(str(u).rstrip("/") for u in urls) or None
     for k in ("auth_username", "auth_token_id", "verify_tls", "enabled",
-              "sync_interval_seconds", "scope_subnet_ids"):
+              "sync_interval_seconds", "scope_subnet_ids", "auto_create_ips"):
         if k in data and data[k] is not None:
             setattr(obj, k, data[k])
 
@@ -461,7 +529,7 @@ async def test_proxmox(
     try:
         info = await proxmox_service.healthcheck(session, obj)
     except proxmox_service.ProxmoxError as exc:
-        raise HTTPException(502, detail=str(exc)) from exc
+        raise HTTPException(502, detail=detail_of(exc, "proxmox_error")) from exc
     return {"ok": True, "version": info}
 
 
@@ -540,5 +608,96 @@ async def delete_proxmox(
         object_type="proxmox_instance", object_id=str(obj.id), action="delete",
         diff={"api_url": obj.api_url}, request_id=getattr(request.state, "request_id", None),
     )
+    # 它回報的主機名稱與（叢集沒有別的實例時）VM 鏡像一併收回
+    from app.services.integration_cleanup import forget_proxmox_instance
+    await forget_proxmox_instance(session, obj)
     await session.delete(obj)
     await session.commit()
+
+# ─────────────────── PVE 防火牆（東西向分段）───────────────────
+@router.get("/pve-firewall")
+async def pve_firewall(
+    _user: CurrentUser,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    vmid: int | None = Query(None),
+    posture: str | None = Query(None),
+    limit: int = Query(500, ge=1, le=2000),
+) -> dict[str, Any]:
+    """PVE 防火牆的規則與各 guest 的實際姿態。
+
+    **這是東西向／主機層的管制，不代表對外可達**，因此不併入對外開放服務清單。
+    回傳的 `posture` 已經把三個生效開關與預設政策合併判定過，呼叫端不要自己重算。
+    """
+    from app.models.pve_firewall import (
+        PVEFirewallGroup,
+        PVEFirewallIPSet,
+        PVEFirewallRule,
+        PVEFirewallState,
+    )
+
+    st_stmt = select(PVEFirewallState)
+    if vmid is not None:
+        st_stmt = st_stmt.where(PVEFirewallState.vmid == vmid)
+    if posture:
+        st_stmt = st_stmt.where(PVEFirewallState.posture == posture)
+    states = list((await session.execute(st_stmt.limit(limit))).scalars().all())
+
+    r_stmt = select(PVEFirewallRule)
+    if vmid is not None:
+        # 該 guest 的規則 ＋ 上層（叢集／節點）規則都要看得到，否則會以為它沒有任何管制
+        r_stmt = r_stmt.where(
+            (PVEFirewallRule.vmid == vmid) | (PVEFirewallRule.scope != "guest"))
+    rules = list((await session.execute(
+        r_stmt.order_by(PVEFirewallRule.scope, PVEFirewallRule.pos).limit(limit)
+    )).scalars().all())
+
+    # 叢集名稱：多叢集時 VMID 會重複，沒有這一欄就分不出「212 是哪一台的 212」。
+    # ⚠️ `proxmox_instances` 沒有 name 欄位 —— 名稱在 `virt_clusters`（同步時依 PVE
+    # 叢集名稱自動指派）。還沒對應到叢集的實例退回顯示 API 位址的主機名。
+    from urllib.parse import urlsplit
+
+    from app.models.virt import ProxmoxInstance, VirtCluster
+    inst_names: dict[uuid.UUID, str | None] = {}
+    for i_id, cname, api_url in (await session.execute(
+        select(ProxmoxInstance.id, VirtCluster.name, ProxmoxInstance.api_url)
+        .join(VirtCluster, VirtCluster.id == ProxmoxInstance.cluster_id, isouter=True)
+    )).all():
+        inst_names[i_id] = cname or (urlsplit(str(api_url)).hostname or None)
+
+    groups = list((await session.execute(select(PVEFirewallGroup))).scalars().all())
+    ipsets = list((await session.execute(select(PVEFirewallIPSet).limit(limit))).scalars().all())
+
+    counts: dict[str, int] = {}
+    for s_ in (await session.execute(
+            select(PVEFirewallState.posture, func.count())
+            .group_by(PVEFirewallState.posture))).all():
+        counts[str(s_[0])] = int(s_[1])
+
+    return {
+        "posture_counts": counts,          # 全域分布（不隨篩選縮放，才看得出比例）
+        "states": [{
+            "instance_id": str(s_.instance_id),
+            "cluster": inst_names.get(s_.instance_id),
+            "vmid": s_.vmid, "guest_kind": s_.guest_kind, "node": s_.node_name,
+            "effective": s_.effective, "posture": s_.posture,
+            "cluster_enabled": s_.cluster_enabled, "guest_enabled": s_.guest_enabled,
+            "nic_firewall": s_.nic_firewall,
+            "cluster_policy_in": s_.cluster_policy_in,
+            "guest_policy_in": s_.guest_policy_in,
+            "guest_policy_in_explicit": s_.guest_policy_in_explicit,
+            "guest_enabled_explicit": s_.guest_enabled_explicit,
+        } for s_ in states],
+        "rules": [{
+            # 規則要跟著叢集走：前端用 (instance_id, vmid) 配對，只比 vmid 會把
+            # 另一座叢集同號 guest 的規則混進來
+            "instance_id": str(r.instance_id),
+            "cluster": inst_names.get(r.instance_id),
+            "scope": r.scope, "node": r.node_name, "vmid": r.vmid, "pos": r.pos,
+            "direction": r.direction, "action": r.action, "enabled": r.enabled,
+            "proto": r.proto, "dport": r.dport, "source": r.source, "dest": r.dest,
+            "macro": r.macro, "group_ref": r.group_ref, "comment": r.comment,
+        } for r in rules],
+        "groups": [{"name": g.name, "comment": g.comment, "rules": g.rules} for g in groups],
+        "ipsets": [{"scope": i.scope, "vmid": i.vmid, "kind": i.kind, "name": i.name,
+                    "members": i.members_resolved} for i in ipsets],
+    }

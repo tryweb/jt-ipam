@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, h, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import { useAuthStore } from "@/stores/auth";
 import {
   NCard, NDataTable, NSpace, NIcon, NButton, NModal, NForm, NFormItem,
-  NInput, NInputNumber, NSelect, NTabs, NTabPane, NPopconfirm, NTooltip,
+  NInput, NInputNumber, NSelect, NTabs, NTabPane, NPopconfirm, NTag, NTooltip,
   NSpin, NEmpty, NTable,
   useMessage, type DataTableColumns, type DataTableRowKey,
 } from "naive-ui";
@@ -37,6 +38,7 @@ const vlans = ref<VLAN[]>([]);
 import { useTableQuickFilter } from "@/composables/useTableQuickFilter";
 const { query: vlanFilterQ, filtered: vlansFiltered } = useTableQuickFilter(vlans);
 import { useTablePagination } from "@/composables/useTablePagination";
+import { apiErrMsg } from "@/api/client";
 const pg = useTablePagination();
 const loading = ref(false);
 
@@ -128,7 +130,7 @@ async function refresh() {
     ]);
     domains.value = d.items;
     vlans.value = v.items;
-  } catch { msg.error(t("errors.network")); }
+  } catch (e) { msg.error(apiErrMsg(e)); }
   finally { loading.value = false; }
 }
 
@@ -161,7 +163,7 @@ async function submitVlan() {
     if (editingVLAN.value) {
       await updateVLAN(editingVLAN.value.id, {
         name: vlanForm.value.name,
-        description: vlanForm.value.description || undefined,
+        description: vlanForm.value.description ?? "",
         customer_id: vlanForm.value.customer_id ?? null,
         section_id: vlanForm.value.section_id ?? null,
       });
@@ -170,7 +172,7 @@ async function submitVlan() {
         domain_id: vlanForm.value.domain_id,
         number: vlanForm.value.number,
         name: vlanForm.value.name,
-        description: vlanForm.value.description || undefined,
+        description: vlanForm.value.description ?? "",
         customer_id: vlanForm.value.customer_id ?? null,
         section_id: vlanForm.value.section_id ?? null,
       });
@@ -199,7 +201,7 @@ async function submitDom() {
     if (editingDom.value) {
       await updateVLANDomain(editingDom.value.id, {
         name: domForm.value.name,
-        description: domForm.value.description || undefined,
+        description: domForm.value.description ?? "",
       });
     } else {
       await createVLANDomain(domForm.value.name, domForm.value.description || undefined);
@@ -213,7 +215,8 @@ async function delDom(r: VLANDomain) {
   catch (e: any) { msg.error(e?.response?.data?.detail ?? t("errors.server")); }
 }
 
-const { visibleKeys: vlanVisible, setVisible: setVlanVisible, reset: resetVlan } = useColumnPrefs(
+const { visibleKeys: vlanVisible, setVisible: setVlanVisible, reset: resetVlan,
+  order: vlanOrder, setOrder: setVlanOrder, orderColumns: orderVlanCols } = useColumnPrefs(
   "vlans",
   ["number", "name", "domain_id", "devices", "ports", "ips", "customer", "description", "actions"],
   ["number", "name", "domain_id", "devices", "ports", "ips", "customer", "section", "description", "actions"],
@@ -230,7 +233,8 @@ const vlanPickerItems = [
   { key: "description", label: t("cols.description") },
   { key: "actions", label: t("cols.actions") },
 ];
-const { visibleKeys: domVisible, setVisible: setDomVisible, reset: resetDom } = useColumnPrefs(
+const { visibleKeys: domVisible, setVisible: setDomVisible, reset: resetDom,
+  order: domOrder, setOrder: setDomOrder, orderColumns: orderDomCols } = useColumnPrefs(
   "vlan_domains",
   ["name", "description", "actions"],
   ["name", "description", "actions"],
@@ -240,9 +244,15 @@ const domPickerItems = [
   { key: "description", label: t("cols.description") },
   { key: "actions", label: t("cols.actions") },
 ];
-function iconAction(icon: any, label: string, onClick: () => void, type?: any) {
+// 唯讀帳號（無任何寫入授權）→ 寫入按鈕反灰。VLAN 頁只需 global_read 就能開，
+// 所以這裡的反灰是有意義的（不像純 admin 頁那樣恆真）。後端仍是唯一真相。
+const _authBtn = useAuthStore();
+const canEdit = computed(() => _authBtn.me?.can_edit !== false);
+
+function iconAction(icon: any, label: string, onClick: () => void, type?: any,
+                    disabled = false) {
   return h(NTooltip, null, {
-    trigger: () => h(NButton, { size: "small", quaternary: true, type,
+    trigger: () => h(NButton, { size: "small", quaternary: true, type, disabled,
       onClick: (e: MouseEvent) => { e.stopPropagation(); onClick(); } },
       { icon: () => h(NIcon, null, () => h(icon)) }),
     default: () => label,
@@ -296,16 +306,16 @@ const allVlanCols = computed<DataTableColumns<VLAN>>(() => [
   {
     title: t("common.actions"), key: "actions", className: "col-actions", width: 96,
     render: (r) => h(NSpace, { size: 2, wrapItem: false, wrap: false }, () => [
-      iconAction(EditIcon, t("common.edit"), () => openVlanEdit(r)),
+      iconAction(EditIcon, t("common.edit"), () => openVlanEdit(r), undefined, !canEdit.value),
       h(NPopconfirm, { onPositiveClick: () => delVlan(r) }, {
-        trigger: () => iconAction(DeleteIcon, t("common.delete"), () => {}, "error"),
+        trigger: () => iconAction(DeleteIcon, t("common.delete"), () => {}, "error", !canEdit.value),
         default: () => t("common.confirm_delete"),
       }),
     ]),
   },
 ]);
 const vlanCols = computed<DataTableColumns<VLAN>>(() =>
-  allVlanCols.value.filter((c: any) => c.type === "selection" || vlanVisible.value.includes(c.key)),
+  orderVlanCols(allVlanCols.value.filter((c: any) => c.type === "selection" || vlanVisible.value.includes(c.key))),
 );
 const allDomCols = computed<DataTableColumns<VLANDomain>>(() => [
   { type: "selection" },
@@ -316,16 +326,16 @@ const allDomCols = computed<DataTableColumns<VLANDomain>>(() => [
   {
     title: t("common.actions"), key: "actions", className: "col-actions", width: 96,
     render: (r) => h(NSpace, { size: 2, wrapItem: false, wrap: false }, () => [
-      iconAction(EditIcon, t("common.edit"), () => openDomEdit(r)),
+      iconAction(EditIcon, t("common.edit"), () => openDomEdit(r), undefined, !canEdit.value),
       h(NPopconfirm, { onPositiveClick: () => delDom(r) }, {
-        trigger: () => iconAction(DeleteIcon, t("common.delete"), () => {}, "error"),
+        trigger: () => iconAction(DeleteIcon, t("common.delete"), () => {}, "error", !canEdit.value),
         default: () => t("common.confirm_delete"),
       }),
     ]),
   },
 ]);
 const domCols = computed<DataTableColumns<VLANDomain>>(() =>
-  allDomCols.value.filter((c: any) => c.type === "selection" || domVisible.value.includes(c.key)),
+  orderDomCols(allDomCols.value.filter((c: any) => c.type === "selection" || domVisible.value.includes(c.key))),
 );
 
 watch([customerFilter, sectionFilter], () => { void refresh(); });
@@ -355,7 +365,7 @@ onMounted(() => {
             <template #icon><n-icon><RefreshIcon /></n-icon></template>
             {{ t("common.refresh") }}
           </n-button>
-          <n-button type="primary" @click="openVlanCreate">
+          <n-button type="primary" :disabled="!canEdit" @click="openVlanCreate">
             <template #icon><n-icon><PlusIcon /></n-icon></template>
             {{ t("common.create") }}
           </n-button>
@@ -364,7 +374,8 @@ onMounted(() => {
           <n-select v-model:value="customerFilter" :options="customerOptions"
                     clearable filterable :placeholder="t('vlans.filter_unit')" style="width: 180px" />
           <ColumnPicker :all="vlanPickerItems" :visible="vlanVisible"
-                        @update:visible="setVlanVisible" @reset="resetVlan" />
+                        @update:visible="setVlanVisible" @reset="resetVlan"
+                        :order="vlanOrder" @update:order="setVlanOrder" />
           <ExportButton :columns="vlanCols" :rows="vlans" filename="vlans" :title="t('nav.vlans')" />
         </n-space>
         <n-space v-if="vlanChecked.length" align="center" style="margin-bottom: 8px; padding: 8px 12px; background: rgba(127,127,127,0.08); border-radius: 6px;">
@@ -393,12 +404,13 @@ onMounted(() => {
           <span style="display:inline-flex;align-items:center;gap:6px"><n-icon :size="16"><SectionsIcon /></n-icon>VLAN Domain</span>
         </template>
         <n-space style="margin-bottom: 12px">
-          <n-button type="primary" @click="openDomCreate">
+          <n-button type="primary" :disabled="!canEdit" @click="openDomCreate">
             <template #icon><n-icon><PlusIcon /></n-icon></template>
             {{ t("common.create") }}
           </n-button>
           <ColumnPicker :all="domPickerItems" :visible="domVisible"
-                        @update:visible="setDomVisible" @reset="resetDom" />
+                        @update:visible="setDomVisible" @reset="resetDom"
+                        :order="domOrder" @update:order="setDomOrder" />
         </n-space>
         <n-space v-if="domChecked.length" align="center" style="margin-bottom: 8px; padding: 8px 12px; background: rgba(127,127,127,0.08); border-radius: 6px;">
           <span>{{ t("common.selected_n", { n: domChecked.length }) }}</span>
@@ -498,7 +510,7 @@ onMounted(() => {
              style="width: 520px">
       <n-spin :show="devicesLoading">
         <n-empty v-if="!devicesLoading && !deviceList.length" :description="t('common.no_data')" />
-        <n-table v-else :bordered="false" size="small">
+        <n-table v-else v-col-resize :bordered="false" size="small">
           <thead>
             <tr><th>{{ t("addresses.hostname") }}</th><th>IP</th><th>{{ t("addresses.source") }}</th></tr>
           </thead>

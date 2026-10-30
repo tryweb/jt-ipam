@@ -9,21 +9,22 @@
 import { computed, h, onMounted, ref } from "vue";
 import {
   NButton, NCard, NSpace, NSelect, NIcon, NTag, NInput, NSwitch, NDrawer, NDrawerContent,
+  NTooltip,
   NDataTable, NEmpty, NCollapse, NCollapseItem, NList, NListItem, NThing, useMessage,
   type DataTableColumns,
 } from "naive-ui";
 import { useI18n } from "vue-i18n";
 import { useRoute } from "vue-router";
-import { apiClient } from "@/api/client";
+import { apiClient, apiErrMsg } from "@/api/client";
 import {
   listUsers, listGroups, getUserGroups, addGroupMember, removeGroupMember,
   type User, type Group,
 } from "@/api/admin";
 import {
-  listPermissions, upsertPermission, deletePermission, listRoles,
+  listPermissions, upsertPermission, deletePermission, listRoles, getPermissionSummary,
   type PermissionGrant, type PermObjectType, type PermLevel,
 } from "@/api/permissions";
-import { UsersIcon, DeleteIcon, PlusIcon, AdminIcon } from "@/icons";
+import { UsersIcon, DeleteIcon, PlusIcon, AdminIcon, EditIcon } from "@/icons";
 import { useTableQuickFilter } from "@/composables/useTableQuickFilter";
 import { useTablePagination } from "@/composables/useTablePagination";
 const pg = useTablePagination();
@@ -34,6 +35,11 @@ const msg = useMessage();
 const route = useRoute();
 
 const users = ref<User[]>([]);
+/** 帳號 id → 角色名稱與直接物件授權數（清單的「權限」欄） */
+const summary = ref<Record<string, { roles: string[]; grants: number }>>({});
+async function loadSummary() {
+  try { summary.value = await getPermissionSummary(); } catch { /* 清單照常顯示，只是少了這一欄 */ }
+}
 const roles = ref<Group[]>([]);
 const loading = ref(false);
 const { query: filterQ, filtered: filteredUsers } = useTableQuickFilter(users);
@@ -46,8 +52,13 @@ const TYPE_CFG: Record<string, { ep: string; label: string }> = {
   section:  { ep: "/api/v1/sections", label: "name" },
   subnet:   { ep: "/api/v1/subnets", label: "cidr" },
   device:   { ep: "/api/v1/devices", label: "name" },
-  rack:     { ep: "/api/v1/locations/racks", label: "name" },
-  location: { ep: "/api/v1/locations/locations", label: "name" },
+  // 機櫃／地點的端點是 /api/v1/racks 與 /api/v1/locations —— 雖然兩者實作在後端
+  // endpoints/locations.py 同一個檔案，但那個 router 沒有 /locations 前綴。
+  // 原本誤寫成 /api/v1/locations/racks 與 /api/v1/locations/locations，會被
+  // /locations/{location_id} 接走、UUID 解析失敗回 400 → 清單載不出來，
+  // 結果是「無法對機櫃／地點授權」。
+  rack:     { ep: "/api/v1/racks", label: "name" },
+  location: { ep: "/api/v1/locations", label: "name" },
 };
 const labelMap = ref<Record<string, string>>({});
 const typeOptions = ref<Record<string, { label: string; value: string }[]>>({});
@@ -80,10 +91,11 @@ async function loadLists() {
       listRoles(),
     ]);
     users.value = us.items;
+    void loadSummary();
     roles.value = gs.items;
     objectTypes.value = r.object_types;
     levels.value = r.levels;
-  } catch { msg.error(t("errors.network")); }
+  } catch (e) { msg.error(apiErrMsg(e)); }
   finally { loading.value = false; }
   for (const [tt, cfg] of Object.entries(TYPE_CFG)) {
     try {
@@ -107,7 +119,7 @@ async function openUser(u: User) {
     ]);
     userRoleIds.value = new Set(gs.map((g) => g.id));
     grants.value = gr;
-  } catch { msg.error(t("errors.network")); }
+  } catch (e) { msg.error(apiErrMsg(e)); }
 }
 
 async function toggleRole(role: Group, on: boolean) {
@@ -119,8 +131,9 @@ async function toggleRole(role: Group, on: boolean) {
     const next = new Set(userRoleIds.value);
     if (on) next.add(role.id); else next.delete(role.id);
     userRoleIds.value = next;
+    void loadSummary();
     msg.success(t("common.ok"));
-  } catch { msg.error(t("errors.network")); }
+  } catch (e) { msg.error(apiErrMsg(e)); }
   finally { busyRole.value = null; }
 }
 
@@ -139,13 +152,14 @@ async function addGrant() {
     msg.success(t("common.saved"));
     fObjs.value = [];
     grants.value = await listPermissions("user", sel.value.id);
+    void loadSummary();
   } catch (e: any) { msg.error(e?.response?.data?.detail ?? t("perm.save_failed")); }
   finally { saving.value = false; }
 }
 async function removeGrant(id: string) {
   if (!sel.value) return;
-  try { await deletePermission(id); grants.value = await listPermissions("user", sel.value.id); }
-  catch { msg.error(t("errors.network")); }
+  try { await deletePermission(id); grants.value = await listPermissions("user", sel.value.id); void loadSummary(); }
+  catch (e) { msg.error(apiErrMsg(e)); }
 }
 function targetLabel(g: PermissionGrant): string {
   if (g.object_id === null) return t("perm.all");
@@ -158,8 +172,25 @@ const userCols = computed<DataTableColumns<User>>(() => [
   { title: "Email", key: "email", minWidth: 160, ellipsis: { tooltip: true } },
   { title: t("cols.admin"), key: "is_admin", width: 90,
     render: (u) => u.is_admin ? h(NTag, { size: "small", type: "error" }, () => t("perm.superuser")) : "—" },
-  { title: t("common.actions"), key: "actions", width: 90, className: "col-actions",
-    render: (u) => h(NButton, { size: "small", quaternary: true, onClick: () => openUser(u) }, () => t("common.edit")) },
+  // 權限：掛了哪些角色＋直接的物件授權幾筆（使用者 10-22：不用一個一個點開才知道）
+  { title: t("perm.col_summary"), key: "summary", minWidth: 220,
+    render: (u) => {
+      const s = summary.value[u.id];
+      if (!s || (!s.roles.length && !s.grants)) return h("span", { style: "opacity:.45" }, t("perm.none"));
+      return h(NSpace, { size: 4, wrap: true }, () => [
+        ...s.roles.map((r) => h(NTag, { size: "small", type: "info", bordered: false }, () => r)),
+        ...(s.grants ? [h(NTag, { size: "small", bordered: false }, () => t("perm.object_grants_n", { n: s.grants }))] : []),
+      ]);
+    } },
+  // 與使用者頁一致：icon 按鈕 + tooltip（文字按鈕在窄視窗會被欄寬切掉，且全站只有這裡是文字）
+  { title: t("common.actions"), key: "actions", width: 72, align: "center",
+    className: "col-actions",
+    render: (u) => h(NTooltip, null, {
+      trigger: () => h(NButton, { size: "small", quaternary: true,
+        onClick: (e: MouseEvent) => { e.stopPropagation(); openUser(u); } },
+        { icon: () => h(NIcon, null, () => h(EditIcon)) }),
+      default: () => t("common.edit"),
+    }) },
 ]);
 
 const grantCols = computed<DataTableColumns<PermissionGrant>>(() => [
@@ -197,7 +228,9 @@ onMounted(async () => {
       <span style="opacity:.6; font-size:12px">{{ t("perm.users_hint") }}</span>
     </n-space>
 
+    <!-- scroll-x：欄寬總和放不下時要水平捲動，而不是把最後一欄（操作）擠掉看不見 -->
     <n-data-table :columns="userCols" :data="filteredUsers" :loading="loading" :bordered="false"
+                  :scroll-x="480"
                   :row-props="(u: User) => ({ style: 'cursor:pointer', onClick: () => openUser(u) })"
                   :pagination="pg" />
 
@@ -229,7 +262,13 @@ onMounted(async () => {
           </n-list>
 
           <n-collapse style="margin-top: 16px">
-            <n-collapse-item :title="t('perm.advanced_grants')" name="adv">
+            <n-collapse-item name="adv">
+              <!-- 收合時也看得出裡面有設定（使用者 10-22）：標題旁顯示筆數 -->
+              <template #header>
+                <span>{{ t("perm.advanced_grants") }}</span>
+                <n-tag v-if="grants.length" size="small" type="warning" round :bordered="false" style="margin-left: 8px"
+                       data-testid="perm-adv-count">{{ grants.length }}</n-tag>
+              </template>
               <p style="opacity:.6;font-size:12px;margin:0 0 10px">{{ t("perm.advanced_hint") }}</p>
               <n-space align="center" :wrap="true" style="margin-bottom: 10px">
                 <n-select v-model:value="fObjType" :options="typeSelOptions" style="width: 130px" size="small" />

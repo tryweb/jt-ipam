@@ -22,6 +22,7 @@ const msg = useMessage();
 const pg = useTablePagination();
 const rows = ref<VRF[]>([]);
 import { useTableQuickFilter } from "@/composables/useTableQuickFilter";
+import { apiErrMsg } from "@/api/client";
 const { query: filterQ, filtered: filteredRows } = useTableQuickFilter(rows);
 const loading = ref(false);
 const show = ref(false);
@@ -46,7 +47,7 @@ async function doBulkDelete() {
 async function refresh() {
   loading.value = true;
   try { rows.value = (await listVRFs()).items; }
-  catch { msg.error(t("errors.network")); }
+  catch (e) { msg.error(apiErrMsg(e)); }
   finally { loading.value = false; }
 }
 function openCreate() {
@@ -67,7 +68,7 @@ async function submit() {
     const payload = {
       name: form.value.name,
       rd: form.value.rd || undefined,
-      description: form.value.description || undefined,
+      description: form.value.description ?? "",
       allow_overlap: form.value.allow_overlap,
     };
     if (editing.value) await updateVRF(editing.value.id, payload);
@@ -81,7 +82,7 @@ async function del(r: VRF) {
   catch (e: any) { msg.error(e?.response?.data?.detail ?? t("errors.server")); }
 }
 
-const { visibleKeys, setVisible, reset } = useColumnPrefs(
+const { visibleKeys, setVisible, reset, order, setOrder, orderColumns } = useColumnPrefs(
   "vrfs",
   ["name", "rd", "description", "allow_overlap", "actions"],
   ["name", "rd", "description", "allow_overlap", "actions"],
@@ -123,7 +124,7 @@ const allCols = computed<DataTableColumns<VRF>>(() => [
   },
 ]);
 const cols = computed<DataTableColumns<VRF>>(() =>
-  allCols.value.filter((c: any) => c.type === "selection" || visibleKeys.value.includes(c.key)),
+  orderColumns(allCols.value.filter((c: any) => c.type === "selection" || visibleKeys.value.includes(c.key))),
 );
 onMounted(() => { void refresh(); });
 </script>
@@ -147,7 +148,8 @@ onMounted(() => { void refresh(); });
         {{ t("common.create") }}
       </n-button>
       <ColumnPicker :all="columnPickerItems" :visible="visibleKeys"
-                    @update:visible="setVisible" @reset="reset" />
+                    @update:visible="setVisible" @reset="reset"
+                    :order="order" @update:order="setOrder" />
       <ExportButton :columns="cols" :rows="filteredRows" filename="vrfs" :title="t('nav.vrfs')" />
     </n-space>
     <n-space v-if="checkedKeys.length" align="center" style="margin-bottom: 8px; padding: 8px 12px; background: rgba(127,127,127,0.08); border-radius: 6px;">

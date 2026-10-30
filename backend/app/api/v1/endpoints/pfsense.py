@@ -12,15 +12,23 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.v1.dependencies import CurrentUser, require_admin
+from app.api.v1.dependencies import CurrentUser, require_admin, require_global_read
 from app.core.audit import append_audit
 from app.core.db import get_session
+from app.core.ui_error import detail_of
 from app.models.pfsense import PfSenseFirewall, PfSenseSyncedAlias
 from app.schemas.base import StrictModel
 from app.services import pfsense as svc
 
 router = APIRouter(
     prefix="/pfsense", tags=["pfsense"], dependencies=[Depends(require_admin)],
+)
+# 已同步的規則／別名屬「全域基礎設施資料」→ 唯讀檢視給具全域讀取權者，
+# 與 FortiGate 一致（唯讀檢視頁「防火牆 (pfSense)」掛在「進階」而非管理區）。
+# 實例清單也在這裡：檢視頁要用它列出可選的防火牆；PfSenseRead 不含 API key
+# （只有 has_key 布林旗標）。異動與「即時連到設備抓 NAT」仍限 admin。
+view_router = APIRouter(
+    prefix="/pfsense", tags=["pfsense"], dependencies=[Depends(require_global_read)],
 )
 
 
@@ -33,11 +41,14 @@ class PfSenseRead(StrictModel):
     has_key: bool = False
     sync_interval_seconds: int
     sync_dhcp: bool
+    sync_dhcp_ranges: bool = False
     sync_arp: bool
     sync_aliases: bool
     sync_rules: bool
     expose_dsv: bool
     scope_subnet_ids: list[uuid.UUID] | None = None
+    # DHCP 有、IPAM 沒有的位址是否自動建立（預設關閉；風險見 models 註解）
+    auto_create_ips: bool | None = None
     description: str | None = None
     alias_count: int = 0
     rule_count: int = 0
@@ -55,11 +66,14 @@ class PfSenseCreate(StrictModel):
     enabled: bool = True
     sync_interval_seconds: int = 300
     sync_dhcp: bool = False
+    sync_dhcp_ranges: bool = False
     sync_arp: bool = True
     sync_aliases: bool = False
     sync_rules: bool = False
     expose_dsv: bool = False
     scope_subnet_ids: list[uuid.UUID] | None = None
+    # DHCP 有、IPAM 沒有的位址是否自動建立（預設關閉；風險見 models 註解）
+    auto_create_ips: bool | None = None
     description: str | None = None
 
 
@@ -71,11 +85,14 @@ class PfSenseUpdate(StrictModel):
     enabled: bool | None = None
     sync_interval_seconds: int | None = None
     sync_dhcp: bool | None = None
+    sync_dhcp_ranges: bool | None = None
     sync_arp: bool | None = None
     sync_aliases: bool | None = None
     sync_rules: bool | None = None
     expose_dsv: bool | None = None
     scope_subnet_ids: list[uuid.UUID] | None = None
+    # DHCP 有、IPAM 沒有的位址是否自動建立（預設關閉；風險見 models 註解）
+    auto_create_ips: bool | None = None
     description: str | None = None
 
 
@@ -94,7 +111,7 @@ async def _get_or_404(session: AsyncSession, fw_id: uuid.UUID) -> PfSenseFirewal
     return fw
 
 
-@router.get("")
+@view_router.get("")
 async def list_firewalls(
     session: Annotated[AsyncSession, Depends(get_session)],
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
@@ -123,8 +140,10 @@ async def create_firewall(
         api_key_enc=enc, api_key_nonce=nonce,
         verify_tls=payload.verify_tls, enabled=payload.enabled,
         sync_interval_seconds=payload.sync_interval_seconds,
-        sync_dhcp=payload.sync_dhcp, sync_arp=payload.sync_arp, sync_aliases=payload.sync_aliases,
+        sync_dhcp=payload.sync_dhcp, sync_dhcp_ranges=payload.sync_dhcp_ranges,
+        sync_arp=payload.sync_arp, sync_aliases=payload.sync_aliases,
         scope_subnet_ids=payload.scope_subnet_ids, description=payload.description,
+        auto_create_ips=bool(payload.auto_create_ips),
     )
     session.add(fw)
     await append_audit(
@@ -183,6 +202,9 @@ async def delete_firewall(
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> None:
     fw = await _get_or_404(session, fw_id)
+    # 它寫進共用表的發放範圍／主機名稱／租約／固定分配／NAT／VPN 通道一併收回（沒有外鍵會跟著刪）
+    from app.services.integration_cleanup import forget_instance
+    await forget_instance(session, source="pfsense", source_id=fw.id)
     await session.delete(fw)
     await append_audit(
         session, actor_user_id=str(user.id),
@@ -202,28 +224,38 @@ async def test_firewall(
     try:
         info = await svc.test_connection(fw)
     except svc.PfSenseError as exc:
-        raise HTTPException(502, detail=str(exc)) from exc
+        raise HTTPException(502, detail=detail_of(exc, "pfsense_error")) from exc
     return {"ok": True, "version": info}
 
 
 @router.post("/{fw_id}/sync")
 async def sync_firewall(
-    fw_id: uuid.UUID, session: Annotated[AsyncSession, Depends(get_session)],
+    fw_id: uuid.UUID, user: CurrentUser, request: Request,
+    session: Annotated[AsyncSession, Depends(get_session)],
 ) -> dict[str, Any]:
     fw = await _get_or_404(session, fw_id)
     try:
         counts = await svc.sync_instance(session, fw)
+        # 手動觸發的同步要留紀錄（其他整合本來就有記，這裡漏了）
+        await append_audit(
+            session, actor_user_id=str(user.id),
+            actor_ip=request.client.host if request.client else None,
+            actor_user_agent=request.headers.get("user-agent"),
+            object_type="pfsense_firewall", object_id=str(fw.id), action="sync",
+            diff=counts if isinstance(counts, dict) else {"result": str(counts)[:500]},
+            request_id=getattr(request.state, "request_id", None),
+        )
         await session.commit()
     except Exception as exc:  # 失敗寫 last_error 後回 502
         await session.rollback()
         fw = await _get_or_404(session, fw_id)
         fw.last_error = str(exc)[:500]
         await session.commit()
-        raise HTTPException(502, detail=str(exc)[:300]) from exc
+        raise HTTPException(502, detail=detail_of(exc, "pfsense_error")) from exc
     return {"ok": True, "counts": counts}
 
 
-@router.get("/{fw_id}/rules")
+@view_router.get("/{fw_id}/rules")
 async def list_rules(
     fw_id: uuid.UUID, session: Annotated[AsyncSession, Depends(get_session)],
 ) -> dict[str, Any]:
@@ -241,10 +273,10 @@ async def get_nat(
     try:
         return await svc.fetch_nat(fw)
     except svc.PfSenseError as exc:
-        raise HTTPException(502, detail=str(exc)) from exc
+        raise HTTPException(502, detail=detail_of(exc, "pfsense_error")) from exc
 
 
-@router.get("/{fw_id}/aliases")
+@view_router.get("/{fw_id}/aliases")
 async def list_aliases(
     fw_id: uuid.UUID, session: Annotated[AsyncSession, Depends(get_session)],
 ) -> dict[str, Any]:

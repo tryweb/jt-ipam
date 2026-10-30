@@ -12,11 +12,14 @@ export interface PfSense {
   has_key: boolean;
   sync_interval_seconds: number;
   sync_dhcp: boolean;
+  sync_dhcp_ranges: boolean;
   sync_arp: boolean;
   sync_aliases: boolean;
   sync_rules: boolean;
   expose_dsv: boolean;
   scope_subnet_ids: string[] | null;
+  /** DHCP 有、IPAM 沒有的位址是否自動建立（預設關閉） */
+  auto_create_ips: boolean;
   description: string | null;
   alias_count: number;
   rule_count: number;
@@ -32,6 +35,7 @@ export interface PfSenseCreate {
   enabled?: boolean;
   sync_interval_seconds?: number;
   sync_dhcp?: boolean;
+  sync_dhcp_ranges?: boolean;
   sync_arp?: boolean;
   sync_aliases?: boolean;
   sync_rules?: boolean;

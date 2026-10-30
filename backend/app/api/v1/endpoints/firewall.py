@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.v1.dependencies import require_admin
 from app.core.audit import append_audit
 from app.core.db import get_session
+from app.core.ui_error import detail_of
 from app.models.firewall import OPNsenseAliasMapping, OPNsenseFirewall
 from app.schemas.base import Paginated, StrictModel
 from app.schemas.firewall import (
@@ -78,6 +79,7 @@ async def create_firewall(
         scope_location_id=payload.scope_location_id,
         scope_customer_id=payload.scope_customer_id,
         scope_subnet_ids=payload.scope_subnet_ids,
+        auto_create_ips=bool(payload.auto_create_ips),
         iface_subnet_map=(
             {k: str(v) for k, v in payload.iface_subnet_map.items()}
             if payload.iface_subnet_map else None
@@ -162,6 +164,9 @@ async def delete_firewall(
     ).scalar_one_or_none()
     if fw is None:
         raise HTTPException(404, detail="firewall not found")
+    # 它寫進共用表的發放範圍／主機名稱／租約／固定分配／NAT／VPN 通道一併收回（沒有外鍵會跟著刪）
+    from app.services.integration_cleanup import forget_instance
+    await forget_instance(session, source="opnsense", source_id=fw.id)
     await session.delete(fw)
     await append_audit(
         session,
@@ -188,7 +193,7 @@ async def test_firewall(
     try:
         info = await fw_service.healthcheck(fw)
     except fw_service.OPNsenseError as exc:
-        raise HTTPException(502, detail=str(exc)) from exc
+        raise HTTPException(502, detail=detail_of(exc, "opnsense_error")) from exc
     return {"ok": True, "alias_count": len(info.get("alias", {}).get("aliases", {}).get("alias", {}) or {})}
 
 
@@ -196,17 +201,15 @@ async def test_firewall(
 async def list_dhcp_ranges(
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> list[dict[str, Any]]:
-    """所有從 DHCP server 同步回來的發放範圍（給 IP 清單標示 DHCP 用）。"""
+    """此 OPNsense 來源同步回來的發放範圍（相容用；跨來源請改用 GET /api/v1/dhcp-ranges）。"""
     from app.models.dhcp import DHCPPoolRange
-    from app.models.firewall import OPNsenseFirewall
-    rows = (await session.execute(select(DHCPPoolRange))).scalars().all()
-    fw_names = dict(
-        (await session.execute(select(OPNsenseFirewall.id, OPNsenseFirewall.name))).all()
-    )
+    rows = (await session.execute(
+        select(DHCPPoolRange).where(DHCPPoolRange.source_type == "opnsense")
+    )).scalars().all()
     return [{
-        "id": str(r.id), "firewall_id": str(r.firewall_id), "subnet_cidr": r.subnet_cidr,
+        "id": str(r.id), "firewall_id": str(r.source_id), "subnet_cidr": r.subnet_cidr,
         "start_ip": r.start_ip, "end_ip": r.end_ip, "family": r.family, "source": r.source,
-        "firewall_name": fw_names.get(r.firewall_id),
+        "firewall_name": r.source_name,
     } for r in rows]
 
 
@@ -426,7 +429,7 @@ async def sync_one_mapping(
         summary = await fw_service.sync_mapping(session, obj)
     except fw_service.OPNsenseError as exc:
         await session.commit()  # 紀錄 last_error
-        raise HTTPException(502, detail=str(exc)) from exc
+        raise HTTPException(502, detail=detail_of(exc, "opnsense_error")) from exc
     await append_audit(
         session,
         actor_user_id=str(getattr(request.state, "user_id", "")) or None,
