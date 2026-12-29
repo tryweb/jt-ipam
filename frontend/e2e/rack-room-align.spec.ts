@@ -6,6 +6,7 @@
  * 就比別人低個幾 px。差距很小，用看的只會覺得「地板高度好像不一樣」，要量。
  */
 import { test, expect } from "@playwright/test";
+import { pickSampleRoom } from "./helpers/rackRoom";
 
 const ADMIN_PASS = process.env.E2E_ADMIN_PASS || "";
 test.skip(!ADMIN_PASS, "需要 E2E_ADMIN_PASS");
@@ -18,8 +19,7 @@ async function openRoom(page: any) {
   await page.waitForURL((u: URL) => !u.pathname.includes("/login"));
   await page.goto("/racks");
   await page.waitForTimeout(600);
-  await page.locator(".n-base-selection").first().click();       // 選機房
-  await page.locator(".n-base-select-option").first().click();
+  await pickSampleRoom(page);
   await page.locator(".rack-row .rack-frame").first().waitFor({ timeout: 20_000 });
   await page.waitForTimeout(800);                                // 等 ResizeObserver 回報
 }
@@ -44,6 +44,20 @@ test("整排機櫃的底部落在同一條線上（不同型態的外框厚度�
   const merged = await bottoms(page);
   expect(Math.max(...merged) - Math.min(...merged), `合併卡片：${merged.join(" / ")}`)
     .toBeLessThan(1.5);
+});
+
+test("合併卡片的機櫃名稱置中在機櫃本體上方（不含群組標籤與 U 編號）", async ({ page }) => {
+  await openRoom(page);
+  await page.getByText("合併卡片", { exact: true }).last().click();
+  await page.locator(".merged-rack .rack-frame").first().waitFor({ timeout: 20_000 });
+  await page.waitForTimeout(800);
+  const off = await page.locator(".merged-rack").evaluateAll((els: Element[]) => els.map((e) => {
+    const mid = (q: string) => { const b = e.querySelector(q)!.getBoundingClientRect(); return b.left + b.width / 2; };
+    return Math.abs(mid("[data-testid=merged-rack-name]") - mid(".rack-frame"));
+  }));
+  expect(off.length).toBeGreaterThan(0);
+  expect(Math.max(...off), `偏移：${off.join(" / ")}`).toBeLessThan(2);
+  if (process.env.E2E_SHOT_DIR) await page.screenshot({ path: `${process.env.E2E_SHOT_DIR}/room-names.png` });
 });
 
 test("合併卡片的工具列按鈕要對齊（n-space 靠 baseline 會差一兩 px）", async ({ page }) => {

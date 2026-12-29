@@ -110,10 +110,16 @@ _DEFAULT_FLOOR_MM = {"angle_shelf": 10.0, "kallax": 0.0,
 
 # 表面顏色，第一個是預設。只有外觀真的會因顏色而不同的型態才有。
 FINISHES: dict[str, tuple[str, ...]] = {
+    "rack": ("gray", "white", "black"),
+    "industrial": ("gray", "white", "black"),
     "angle_shelf": ("black", "white", "galvanized"),   # 台灣以黑、白為主，其次鍍鋅
     "kallax": ("white", "black_brown", "oak"),         # 白、黑棕、白色染橡木紋
     "lackrack": ("white", "black", "brown"),
 }
+
+
+#: 側邊有走線空間、裝得了直立 PDU 的型態
+SIDE_KINDS = frozenset({"rack", "industrial"})
 
 
 def uses_rack_units(kind: str | None) -> bool:
@@ -376,6 +382,7 @@ async def assert_placement_ok(
     rack_vslot: int | None = None,
     rack_vslot_span: int | None = None,
     exclude_device_id: uuid.UUID | None = None,
+    exclude_reservation_id: uuid.UUID | None = None,
 ) -> None:
     """驗證某裝置放在 rack_id 的 [u_position, u_position+u_size-1] 與格位是否合法。
 
@@ -445,6 +452,31 @@ async def assert_placement_ok(
                 f"與「{d.name}」的 U 位重疊（{us}）；請改放空的 U 位或調整 U 數",
                 code="rack_overlap", name=d.name, positions=us,
             )
+    if uses_rack_units(rack.kind):
+        from app.services.rack_space import assert_not_reserved
+        await assert_not_reserved(session, rack_id=rack_id, u_position=u_position, u_size=u_size,
+                                  rack_face=rack_face, exclude_id=exclude_reservation_id)
+
+
+async def assert_side_ok(session: AsyncSession, *, rack_id: uuid.UUID, face: str | None, side: str, col: int, u: int, length: int | None,
+                         exclude_device_id: uuid.UUID | None = None) -> int:
+    """直立裝在側邊走線空間的位置合不合法；回長度（沒給就是從下緣到櫃頂）。
+
+    比機櫃長的不擋：實物就是那麼長，照實記錄、圖上提醒（`side_too_long`）。
+    """
+    rack = await session.get(Rack, rack_id)
+    if rack is None:
+        raise RackPlacementError("機櫃不存在", code="rack_not_found")
+    if rack.kind not in SIDE_KINDS:
+        raise RackPlacementError("只有標準機櫃與工業機櫃的側邊可以直立安裝", code="rack_side_unsupported")
+    if u > rack.u_height:
+        raise RackPlacementError(f"超出機櫃範圍：U{u}", code="rack_out_of_range", bottom=u, top=u, name=rack.name, height=rack.u_height)
+    size = length or rack.u_height - u + 1
+    for d in (await session.execute(select(Device).where(Device.rack_id == rack_id, Device.side_mount == side, Device.side_col == col))).scalars():
+        lo = d.side_u or 1
+        if d.id != exclude_device_id and (d.rack_face or "rear") == (face or "rear") and lo < u + size and u < lo + (d.side_len or rack.u_height):
+            raise RackPlacementError(f"與「{d.name}」裝在同一個位置；請換一排或另一側", code="rack_side_overlap", name=d.name)
+    return size
 
 
 async def assert_rack_height_ok(
@@ -462,6 +494,9 @@ async def assert_rack_height_ok(
         (name, pos, size) for (name, pos, size) in rows
         if pos is not None and size is not None and (pos + size - 1) > new_height
     ]
+    from app.services.rack_space import reservations_of
+    offenders += [(r.name, r.u_position, r.u_size) for r in await reservations_of(session, [rack_id])
+                  if r.u_position + r.u_size - 1 > new_height]
     if offenders:
         names = "、".join(
             f"{n}(U{p}–U{p + s - 1})" for (n, p, s) in offenders[:5]

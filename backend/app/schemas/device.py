@@ -3,15 +3,34 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import Field, field_validator
+from pydantic import AfterValidator, Field, field_validator
+from pydantic_core import PydanticCustomError
 
 from app.schemas.base import StrictModel
 
 _VALID_TYPES = {"server", "switch", "router", "firewall", "ap", "storage", "ipmi",
                 "patch_panel", "pdu", "ups", "workstation", "other"}
+Lifecycle = Literal["planned", "active", "stock", "retired"]
+
+Layout = Annotated[str, Field(max_length=40, pattern=r"^[A-Za-z0-9][A-Za-z0-9.+: -]*$")]
+
+
+def _mgmt_address(v: str) -> str | None:
+    """遠端管理位址：IP、主機名稱或 http／https 網址；空白＝清掉。"""
+    from app.services.mgmt_link import parse
+    v = v.strip()
+    try:
+        if v:
+            parse(v)
+    except ValueError as exc:
+        raise PydanticCustomError("mgmt_address", "must be an IP address, a host name or an http(s) address") from exc
+    return v or None
+
+
+MgmtAddress = Annotated[str, Field(max_length=255), AfterValidator(_mgmt_address)]
 
 
 class DeviceBase(StrictModel):
@@ -29,11 +48,31 @@ class DeviceBase(StrictModel):
     # 橫向格位（issue #31）：起始格 + 跨幾格，網格 12 格。預設 (0,12) 即整 U 全寬。
     rack_slot: int = Field(0, ge=0, le=59)
     rack_slot_span: int = Field(60, ge=1, le=60)
+    on_edge: bool = False       # 桌上型設備立起來擺
+    rack_ears: bool = True      # 有沒有裝機架耳（安裝托架）
+    # 直立裝在機櫃側邊（長條 PDU）：不佔 U 位，跟 u_position 二選一。左右從安裝的那一面看
+    side_mount: Literal["left", "right"] | None = None
+    side_col: int = Field(0, ge=0, le=2)                                # 第幾排，0 靠立柱
+    side_u: Annotated[int | None, Field(ge=1, le=99)] = None            # 下緣在第幾 U；不填＝U1
+    side_len: Annotated[int | None, Field(ge=1, le=99)] = None          # 佔幾 U 高；不填＝整櫃高
+    side_flip: bool = False                                             # 電源線那一端朝下
+    front_bezel: bool | None = None      # 可拆的前蓋板；不填＝照型號預設
+    front_layout: Layout | None = None   # 硬碟配置（24x2.5、12x3.5…）；不填＝照型號預設
+    rear_layout: Layout | None = None
+    mgmt_address: MgmtAddress | None = None
     # 一層之內的垂直位置（層架才用得到）：0 貼著層板，往上長。整層佔滿＝(0, 60)
     rack_vslot: int = Field(0, ge=0, le=59)
     rack_vslot_span: int = Field(60, ge=1, le=60)
     description: Annotated[str | None, Field(max_length=1024)] = None
     customer_id: uuid.UUID | None = None
+    # 裝置型號（device_models）：只是連結；要一併補 U 數、連接埠用 POST /devices/{id}/apply-model
+    device_model_id: uuid.UUID | None = None
+    # 資產生命週期：狀態由人維護；保固與停止支援到期前會提醒管理員
+    lifecycle: Lifecycle = "active"
+    asset_tag: Annotated[str | None, Field(max_length=128)] = None
+    purchased_on: date | None = None
+    warranty_until: date | None = None
+    support_until: date | None = None
     custom_fields: dict[str, Any] | None = None
 
     @field_validator("type")
@@ -62,12 +101,37 @@ class DeviceUpdate(StrictModel):
     rack_face: Literal["front", "rear"] | None = None
     rack_slot: int | None = Field(None, ge=0, le=59)
     rack_slot_span: int | None = Field(None, ge=1, le=60)
+    on_edge: bool | None = None
+    rack_ears: bool | None = None
+    side_mount: Literal["left", "right"] | None = None
+    side_col: int | None = Field(None, ge=0, le=2)
+    side_u: Annotated[int | None, Field(ge=1, le=99)] = None
+    side_len: Annotated[int | None, Field(ge=1, le=99)] = None
+    side_flip: bool | None = None
+    front_bezel: bool | None = None
+    front_layout: Layout | None = None
+    rear_layout: Layout | None = None
+    mgmt_address: MgmtAddress | None = None
     rack_vslot: int | None = Field(None, ge=0, le=59)
     rack_vslot_span: int | None = Field(None, ge=1, le=60)
     description: Annotated[str | None, Field(max_length=1024)] = None
     primary_ip_id: uuid.UUID | None = None
     customer_id: uuid.UUID | None = None
+    # 裝置型號（device_models）：只是連結；要一併補 U 數、連接埠用 POST /devices/{id}/apply-model
+    device_model_id: uuid.UUID | None = None
+    lifecycle: Lifecycle | None = None
+    asset_tag: Annotated[str | None, Field(max_length=128)] = None
+    purchased_on: date | None = None
+    warranty_until: date | None = None
+    support_until: date | None = None
     custom_fields: dict[str, Any] | None = None
+
+    @field_validator("lifecycle")
+    @classmethod
+    def _lifecycle_not_null(cls, v: str | None) -> str | None:
+        if v is None:
+            raise ValueError("lifecycle cannot be empty")
+        return v
 
     @field_validator("type")
     @classmethod
@@ -77,6 +141,16 @@ class DeviceUpdate(StrictModel):
         if v not in _VALID_TYPES:
             raise ValueError(f"type must be one of {sorted(_VALID_TYPES)}")
         return v
+
+
+class DeviceLifecycleBulk(StrictModel):
+    """批次設定資產生命週期：只改有給的欄位，日期給 null＝清空。"""
+
+    ids: Annotated[list[uuid.UUID], Field(min_length=1, max_length=500)]
+    lifecycle: Lifecycle | None = None
+    purchased_on: date | None = None
+    warranty_until: date | None = None
+    support_until: date | None = None
 
 
 class DeviceRead(DeviceBase):
@@ -99,6 +173,8 @@ class DeviceRead(DeviceBase):
     vendor: str | None = None
     model: str | None = None
     serial: str | None = None
+    asset_tag: str | None = None
+    mgmt_address: str | None = None
     description: str | None = None
     u_position: int | None = None
     u_size: int | None = None
@@ -110,6 +186,10 @@ class DeviceRead(DeviceBase):
     ip: str | None = None   # 由 endpoint 解析 primary_ip_id 後填入（清單顯示用）
     ip_address_id: str | None = None   # 有對應的 IPAddress → IP 欄可點進該位址
     ip_match_id: str | None = None   # 有相符但未連結的 IPAddress → 可一鍵關聯
+    # 裝置群組（堆疊／HA／叢集）：{id, name, kind, role, order, member_count, representative}
+    group: dict[str, Any] | None = None
+    # 遠端管理介面的連結（只有單台的 GET 會填）：[{url, text, kind, source: manual|ip, ip_id, hostname}]
+    mgmt_links: list[dict[str, Any]] | None = None
     # 這台是虛擬機還是實體機。**推導而非欄位**：虛擬機清單本來就是各平台同步進來的，
     # 多開一個欄位只會多一份要人維護、而且會過期的真相。名稱對得到 virtual_machines
     # 就是虛擬 —— 與關係圖用來接 VM 的判斷同一套。
