@@ -23,6 +23,10 @@ RUN pip install --no-cache-dir build && \
 # ── Runtime ──
 FROM python:3.12-slim
 
+LABEL org.opencontainers.image.title="jt-ipam-backend" \
+      org.opencontainers.image.source="https://github.com/tryweb/jt-ipam" \
+      org.opencontainers.image.licenses="AGPL-3.0-or-later"
+
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl ca-certificates postgresql-client \
     && rm -rf /var/lib/apt/lists/*

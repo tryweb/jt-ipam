@@ -127,3 +127,12 @@ def test_compose_matches_nonroot_ports_and_docker_socket_group() -> None:
     assert "service_completed_successfully" in compose
     assert "chown" in compose
     assert "10001:10001" in compose
+
+
+def test_tryweb_backend_entrypoint_warns_when_docker_socket_is_inaccessible() -> None:
+    # 非 root + 缺 DOCKER_GID 時，System Logs 頁 503；啟動 log 也要直接說明修法，
+    # 尤其是從舊版 upgrade.sh 過渡升級時（舊腳本不會自動寫 DOCKER_GID）。
+    entry = (ROOT / "backend" / "scripts" / "docker-entrypoint.sh").read_text()
+    assert "/var/run/docker.sock" in entry
+    assert "DOCKER_GID" in entry
+    assert "System Logs page will be unavailable" in entry

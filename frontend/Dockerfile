@@ -27,6 +27,10 @@ RUN pnpm build
 # ── Runtime (nginx) ──
 FROM nginx:alpine
 
+LABEL org.opencontainers.image.title="jt-ipam-frontend" \
+      org.opencontainers.image.source="https://github.com/tryweb/jt-ipam" \
+      org.opencontainers.image.licenses="AGPL-3.0-or-later"
+
 RUN rm -f /etc/nginx/conf.d/default.conf; \
     apk add --no-cache curl
 

@@ -12,7 +12,7 @@
 >
 > This is a Docker-first fork. For the upstream systemd-based version, see [UPSTREAM_README.md](UPSTREAM_README.md).
 >
-> By Jason Tools Co., Ltd. · License: Apache-2.0 · 繁體中文: [README_zh-TW.md](README_zh-TW.md)
+> By Jason Tools Co., Ltd. · License: AGPL-3.0-or-later · 繁體中文: [README_zh-TW.md](README_zh-TW.md)
 
 ---
 
@@ -62,6 +62,11 @@ bash upgrade.sh
 - Online installs check the latest release runtime bundle by default.
 - `bash upgrade.sh --tag vX.Y.Z` pins the environment to a specific release tag.
 - Offline installs require a new offline package and `--bundle /path/to/jt-ipam-offline-*.tar.gz`.
+- **Upgrading from v1.0.37 or earlier to a non-root release**: the already-installed old `upgrade.sh` cannot detect the host Docker socket group. The stack still starts; only the System Logs page is unavailable until `DOCKER_GID` is set. Check with:
+  ```bash
+  stat -c %g /var/run/docker.sock
+  ```
+  If the value is not `999`, add `DOCKER_GID=<gid>` to `.env` and run `docker compose up -d`. New installs and upgrades run with the new `upgrade.sh` do this automatically.
 
 ## Local development
 
@@ -79,11 +84,12 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
 |---------|-------|------|
 | `postgres` | `pgvector/pgvector:pg16` | PostgreSQL 16 + pgvector, extensions via init script |
 | `redis` | `redis:7-alpine` | Session cache, rate limiting |
-| `backend` | `ghcr.io/tryweb/jt-ipam-backend:latest` | FastAPI uvicorn (4 workers), Alembic on startup |
-| `sync` | `ghcr.io/tryweb/jt-ipam-backend:latest` | Background integration loop (DNS, LibreNMS, …) |
-| `frontend` | `ghcr.io/tryweb/jt-ipam-frontend:latest` | nginx:alpine serving SPA + reverse-proxying `/api/` to backend |
+| `backend` | `ghcr.io/tryweb/jt-ipam-backend:latest` | FastAPI uvicorn (4 workers), Alembic on startup; runs as `jtipam` (uid 10001) |
+| `sync` | `ghcr.io/tryweb/jt-ipam-backend:latest` | Background integration loop (DNS, LibreNMS, …); runs as `jtipam` |
+| `frontend` | `ghcr.io/tryweb/jt-ipam-frontend:latest` | nginx:alpine serving SPA + reverse-proxying `/api/`; runs as `nginx` (uid 101), listens on container port 8080 |
+| `uploads-init` | same backend image | One-shot `chown` of the `uploads` volume to uid 10001 before `backend` starts; exits after the check |
 
-Override images via `BACKEND_IMAGE` / `FRONTEND_IMAGE` env vars.
+The host publish port stays `8080` (`8080:8080`). Override images via `BACKEND_IMAGE` / `FRONTEND_IMAGE` env vars.
 
 - `.env.docker.example` defaults both to `:latest`.
 - Online install/upgrade keeps `latest` unless you explicitly choose `--tag vX.Y.Z`.
@@ -124,6 +130,7 @@ Key variables in `.env` (see [`.env.docker.example`](.env.docker.example) for th
 | `BACKEND_TLS_MODE` | no | `docker-compose` | Locks to `docker-compose` for Compose deployments |
 | `BACKEND_IMAGE` | no | `ghcr.io/tryweb/jt-ipam-backend:latest` | Backend & sync image (override for custom registry) |
 | `FRONTEND_IMAGE` | no | `ghcr.io/tryweb/jt-ipam-frontend:latest` | Frontend image (override for custom registry) |
+| `DOCKER_GID` | no | `999` | Host group of `/var/run/docker.sock` for the non-root backend (System Logs page); install/upgrade scripts detect it automatically |
 
 ## TLS / HTTPS
 
@@ -161,6 +168,7 @@ jt-ipam/
 - **TLS termination** — The Compose stack serves plain HTTP inside the Docker network. Terminate TLS at your edge (Traefik, haproxy, or another nginx). See [TLS / HTTPS](#tls--https) above.
 - **Secrets** — Never commit `.env` to git. Rotate `SECRET_KEY` and `ENCRYPTION_KEY` periodically.
 - **Resource limits** — Add `deploy.resources` limits to `docker-compose.override.yml` for production.
+- **Non-root containers** — `backend` / `sync` run as `jtipam` (uid 10001) and `frontend` as nginx (uid 101). The System Logs page needs read-only access to `/var/run/docker.sock`; if the backend log shows a socket-access warning, set `DOCKER_GID` in `.env` (see Upgrades above).
 - **Release channel metadata** — `.env` + `RELEASE` identify whether this deployment is online or offline managed; do not remove them unless you are intentionally reinitializing the deployment model.
 
 ## Backup, verify & restore
@@ -291,4 +299,4 @@ For the full upstream jt-ipam feature documentation, see [UPSTREAM_README.md](UP
 
 ## License
 
-Apache-2.0. Commercial support: contact Jason Tools.
+AGPL-3.0-or-later. This repository is a Docker-first fork of [jt-ipam](https://github.com/jasoncheng7115/jt-ipam) by Jason Tools Co., Ltd. and is distributed under the same license as upstream v0.5.185 and later (see [LICENSE](LICENSE)). Source code for this fork: https://github.com/tryweb/jt-ipam. Commercial support: contact Jason Tools.

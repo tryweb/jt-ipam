@@ -48,3 +48,11 @@ def test_version_endpoint_reports_the_license():
 
     info = _gather_version_info()
     assert info.get("license") == EXPECTED
+
+
+def test_fork_readmes_match_upstream_license():
+    """fork 的 README 不能再宣稱 Apache-2.0（上游 v0.5.185 起是 AGPL-3.0-or-later）。"""
+    for name in ("README.md", "README_zh-TW.md"):
+        text = (REPO / name).read_text(encoding="utf-8")
+        assert "Apache-2.0" not in text, name
+        assert EXPECTED in text, name

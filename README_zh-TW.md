@@ -12,7 +12,7 @@
 >
 > 此為 Docker-first fork。上游基於 systemd 的版本請見 [UPSTREAM_README_zh-TW.md](UPSTREAM_README_zh-TW.md)。
 >
-> 作者：Jason Tools Co., Ltd.（節省工具箱）｜授權：Apache-2.0｜English: [README.md](README.md)
+> 作者：Jason Tools Co., Ltd.（節省工具箱）｜授權：AGPL-3.0-or-later｜English: [README.md](README.md)
 
 ---
 
@@ -62,6 +62,11 @@ bash upgrade.sh
 - Online 安裝預設檢查最新 release runtime bundle。
 - `bash upgrade.sh --tag vX.Y.Z` 可把環境 pin 到指定 release tag。
 - Offline 安裝需要新的 offline package，並以 `--bundle /path/to/jt-ipam-offline-*.tar.gz` 升級。
+- **從 v1.0.37 或更早版本升級到非 root 版本**：當時已安裝的舊版 `upgrade.sh` 無法自動偵測 host Docker socket 的群組。服務仍會正常啟動，只有「系統記錄」頁在補上 `DOCKER_GID` 前不可用。可先查：
+  ```bash
+  stat -c %g /var/run/docker.sock
+  ```
+  若值不是 `999`，請在 `.env` 加入 `DOCKER_GID=<gid>` 後執行 `docker compose up -d`。新安裝與使用新版 `upgrade.sh` 的升級會自動偵測。
 
 ## 本機開發
 
@@ -79,11 +84,12 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
 |------|--------|------|
 | `postgres` | `pgvector/pgvector:pg16` | PostgreSQL 16 + pgvector |
 | `redis` | `redis:7-alpine` | Session 快取、速率限制 |
-| `backend` | `ghcr.io/tryweb/jt-ipam-backend:latest` | FastAPI uvicorn（4 workers）、Alembic 啟動遷移 |
-| `sync` | `ghcr.io/tryweb/jt-ipam-backend:latest` | 背景整合迴圈（DNS、LibreNMS…） |
-| `frontend` | `ghcr.io/tryweb/jt-ipam-frontend:latest` | nginx:alpine 提供 SPA + `/api/` 反代 |
+| `backend` | `ghcr.io/tryweb/jt-ipam-backend:latest` | FastAPI uvicorn（4 workers）、Alembic 啟動遷移；以 `jtipam`（uid 10001）執行 |
+| `sync` | `ghcr.io/tryweb/jt-ipam-backend:latest` | 背景整合迴圈（DNS、LibreNMS…）；以 `jtipam` 執行 |
+| `frontend` | `ghcr.io/tryweb/jt-ipam-frontend:latest` | nginx:alpine 提供 SPA + `/api/` 反代；以 `nginx`（uid 101）執行，容器內監聽 8080 |
+| `uploads-init` | 同 backend 映像 | 一次性將 `uploads` volume 擁有者設為 uid 10001，完成後結束，backend 才會啟動 |
 
-可透過 `BACKEND_IMAGE` / `FRONTEND_IMAGE` 環境變數覆寫映像來源。
+主機對外發布埠維持 `8080`（`8080:8080`）。可透過 `BACKEND_IMAGE` / `FRONTEND_IMAGE` 環境變數覆寫映像來源。
 
 - `.env.docker.example` 預設兩者都是 `:latest`。
 - Online install/upgrade 若未指定 `--tag vX.Y.Z`，就維持 `latest`。
@@ -124,6 +130,7 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
 | `BACKEND_TLS_MODE` | 否 | `docker-compose` | Compose 部署鎖定為此值 |
 | `BACKEND_IMAGE` | 否 | `ghcr.io/tryweb/jt-ipam-backend:latest` | Backend 與 sync 映像（自訂 registry 時覆寫） |
 | `FRONTEND_IMAGE` | 否 | `ghcr.io/tryweb/jt-ipam-frontend:latest` | Frontend 映像（自訂 registry 時覆寫） |
+| `DOCKER_GID` | 否 | `999` | 非 root backend 讀取 `/var/run/docker.sock` 所需的主機群組（系統記錄頁）；install/upgrade 會自動偵測 |
 
 ## TLS / HTTPS
 
@@ -161,6 +168,7 @@ jt-ipam/
 - **TLS 終止** — Compose 堆疊在 Docker 內部網路走 HTTP；請在邊緣（Traefik、haproxy 或其他 nginx）終止 TLS。請見上方 [TLS / HTTPS](#tls--https) 小節。
 - **金鑰** — 不可把 `.env` 提交到 git。定期更換 `SECRET_KEY` 與 `ENCRYPTION_KEY`。
 - **資源限制** — 在 `docker-compose.override.yml` 加入 `deploy.resources`。
+- **非 root 容器** — `backend` / `sync` 以 `jtipam`（uid 10001）執行，`frontend` 以 nginx（uid 101）執行。系統記錄頁需要唯讀讀取 `/var/run/docker.sock`；若 backend log 出現 socket 存取警告，請在 `.env` 設定 `DOCKER_GID`（見上方升級說明）。
 - **Release channel metadata** — `.env` 與 `RELEASE` 會標示此環境是 online 或 offline 管理；除非你要重新初始化部署模型，否則不要移除它們。
 
 ## 備份、驗證與還原
@@ -285,4 +293,4 @@ docker compose restart backend
 
 ## 授權
 
-Apache-2.0。商業支援請聯繫 Jason Tools。
+AGPL-3.0-or-later。本倉庫是 Jason Tools Co., Ltd. [jt-ipam](https://github.com/jasoncheng7115/jt-ipam) 的 Docker-first fork，與上游 v0.5.185 以後版本相同採用本授權（見 [LICENSE](LICENSE)）。本 fork 原始碼：https://github.com/tryweb/jt-ipam。商業支援請聯繫 Jason Tools。
