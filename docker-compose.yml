@@ -121,11 +121,17 @@ services:
     volumes:
       - uploads:/var/lib/jt-ipam/uploads
       - /var/run/docker.sock:/var/run/docker.sock:ro   # 讓 Docker 那頁能讀容器 log
+    # 後端以非特權帳號 jtipam（uid 10001）執行；要讀 host 的 docker.sock 必須加入
+    # 該 socket 的群組。install.sh / upgrade.sh 會自動從主機偵測並寫入 DOCKER_GID。
+    group_add:
+      - "${DOCKER_GID:-999}"
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+      uploads-init:
+        condition: service_completed_successfully
     expose:
       - "8000"
     # Healthcheck — the /healthz endpoint is served by nginx, so we check the
@@ -136,6 +142,20 @@ services:
       timeout: 5s
       retries: 5
       start_period: 60s
+
+  # ── Uploads volume ownership (one-shot) ──
+  # backend 以 jtipam (uid 10001) 執行；舊版 root 映像建立的 named volume 是 root:root，
+  # 這裡在 backend 啟動前修正擁有者（新 volume 由映像初始化，chown 也是無害的 no-op）。
+  uploads-init:
+    image: ${BACKEND_IMAGE:-ghcr.io/tryweb/jt-ipam-backend:latest}
+    restart: "no"
+    user: "0:0"
+    entrypoint: ["chown", "-R", "10001:10001", "/var/lib/jt-ipam/uploads"]
+    volumes:
+      - uploads:/var/lib/jt-ipam/uploads
+    network_mode: none
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE]
 
   # ── Sync (background integration loop, replaces jt-ipam-sync.timer) ──
   sync:
@@ -188,14 +208,14 @@ services:
     image: ${FRONTEND_IMAGE:-ghcr.io/tryweb/jt-ipam-frontend:latest}
     restart: unless-stopped
     ports:
-      - "8080:80"
+      - "8080:8080"   # nginx 以非特權帳號執行，容器內固定監聽 8080
       # For TLS on 443, uncomment below and mount certs:
       # - "443:443"
     depends_on:
       backend:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-sf", "http://localhost/healthz"]
+      test: ["CMD", "curl", "-sf", "http://localhost:8080/healthz"]
       interval: 10s
       timeout: 5s
       retries: 5

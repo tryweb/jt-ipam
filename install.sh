@@ -380,6 +380,14 @@ generate_env() {
     ADMIN_PASSWORD="$admin_password"
 }
 
+sync_docker_gid() {
+    # 後端以非 root（uid 10001）執行；加入 host docker.sock 的群組才能讀容器 log
+    [ -f .env ] && [ -S /var/run/docker.sock ] || return 0
+    local gid
+    gid="$(stat -c '%g' /var/run/docker.sock 2>/dev/null || true)"
+    [ -n "$gid" ] && set_env_value "DOCKER_GID" "$gid" .env
+}
+
 pull_images() {
     header "7. 拉取 Docker 映像 (Pulling Images)"
 
@@ -512,6 +520,7 @@ main() {
     download_runtime_bundle "$bundle_archive"
     install_runtime_bundle "$bundle_archive"
     generate_env
+    sync_docker_gid
     pull_images
     start_services
     run_verification

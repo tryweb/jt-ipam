@@ -27,6 +27,12 @@ services:
       dockerfile: backend/Dockerfile
     image: jt-ipam-backend:dev
 
+  uploads-init:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    image: jt-ipam-backend:dev
+
   frontend:
     build:
       context: .

@@ -268,11 +268,15 @@ services:
     volumes:
       - uploads:/var/lib/jt-ipam/uploads
       - /var/run/docker.sock:/var/run/docker.sock:ro
+    group_add:
+      - "\${DOCKER_GID:-999}"
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+      uploads-init:
+        condition: service_completed_successfully
     expose:
       - "8000"
     healthcheck:
@@ -282,12 +286,24 @@ services:
       retries: 5
       start_period: 60s
 
+  # ── Uploads volume ownership (one-shot) ──
+  uploads-init:
+    image: ${IMG_BACKEND}
+    restart: "no"
+    user: "0:0"
+    entrypoint: ["chown", "-R", "10001:10001", "/var/lib/jt-ipam/uploads"]
+    volumes:
+      - uploads:/var/lib/jt-ipam/uploads
+    network_mode: none
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE]
+
   # ── Frontend (nginx serving Vue 3 SPA + reverse proxy) ──
   frontend:
     image: ${IMG_FRONTEND}
     restart: unless-stopped
     ports:
-      - "\${FRONTEND_PORT:-8080}:80"
+      - "\${FRONTEND_PORT:-8080}:8080"
     depends_on:
       backend:
         condition: service_healthy
@@ -592,11 +608,13 @@ else
 fi
 
 # ── nginx config (reference) ──
-if [[ -f "${REPO_ROOT}/deploy/nginx/jt-ipam-docker.conf" ]]; then
-  mkdir -p "${STAGE}/deploy/nginx"
-  cp "${REPO_ROOT}/deploy/nginx/jt-ipam-docker.conf" "${STAGE}/deploy/nginx/jt-ipam-docker.conf"
-  success "Included: deploy/nginx/jt-ipam-docker.conf"
-fi
+for conf in jt-ipam-docker.conf nginx-docker-main.conf; do
+  if [[ -f "${REPO_ROOT}/deploy/nginx/${conf}" ]]; then
+    mkdir -p "${STAGE}/deploy/nginx"
+    cp "${REPO_ROOT}/deploy/nginx/${conf}" "${STAGE}/deploy/nginx/${conf}"
+    success "Included: deploy/nginx/${conf}"
+  fi
+done
 
 # ── Maintenance scripts ──
 for s in docker-backup.sh docker-restore.sh; do
@@ -788,6 +806,18 @@ else
   echo ""
   echo -e "  ${YELLOW}Save the admin password — it will not be shown again.${NC}"
   echo ""
+fi
+
+# Non-root backend joins the host docker.sock group (System Logs page)
+if [[ -S /var/run/docker.sock ]]; then
+  DOCKER_GID="$(stat -c '%g' /var/run/docker.sock 2>/dev/null || true)"
+  if [[ -n "${DOCKER_GID}" ]]; then
+    if grep -q '^DOCKER_GID=' .env; then
+      sed -i "s|^DOCKER_GID=.*|DOCKER_GID=${DOCKER_GID}|" .env
+    else
+      printf '\nDOCKER_GID=%s\n' "${DOCKER_GID}" >> .env
+    fi
+  fi
 fi
 
 # Make sure env file permissions are restrictive

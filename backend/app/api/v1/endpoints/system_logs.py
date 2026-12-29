@@ -80,6 +80,16 @@ async def _docker_logs(service_label: str, lines: int) -> str:
             ),
         )
 
+    if not os.access(_DOCKER_SOCKET, os.R_OK | os.W_OK):
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Docker socket is not accessible by the backend user (jtipam, uid 10001). "
+                "Add the host socket group to the backend service (group_add / DOCKER_GID "
+                "in .env; get it with: stat -c %g /var/run/docker.sock)."
+            ),
+        )
+
     if service_label == "backup":
         return (
             "# Docker 模式：備份在 container 外執行。\n"

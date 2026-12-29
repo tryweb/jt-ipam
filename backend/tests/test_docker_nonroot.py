@@ -74,3 +74,56 @@ def test_web_stage_base_ships_openssl_for_the_first_run_certificate() -> None:
                 for ln in DOCKERFILE.read_text().splitlines() if re.match(r"^FROM\s+\S+\s+AS\s+web", ln, re.I))
     assert base.startswith("nginx:") and "alpine" not in base
     assert "openssl req" in (DOCKERFILE.parent / "entrypoint-web.sh").read_text()
+
+
+# ── tryweb 的分離式 Dockerfile（GHCR 預建映像 / docker compose 使用）也要非 root ──
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _last_stage(path: Path) -> list[str]:
+    lines = path.read_text().splitlines()
+    start = max(i for i, ln in enumerate(lines) if re.match(r"^FROM\s+", ln, re.I))
+    return lines[start + 1:]
+
+
+def _assert_drops_root_before_entrypoint(stage: list[str]) -> None:
+    users = [i for i, ln in enumerate(stage) if re.match(r"^USER\s+", ln)]
+    assert users, "stage 沒有 USER，容器會以 root 執行"
+    assert stage[users[-1]].split()[1] not in ("root", "0", "0:0")
+    entry = next(i for i, ln in enumerate(stage) if ln.startswith(("ENTRYPOINT", "CMD")))
+    assert users[-1] < entry
+    assert not any(ln.startswith("RUN") for ln in stage[users[-1]:])
+
+
+def test_tryweb_backend_image_runs_as_nonroot_and_owns_data_dir() -> None:
+    stage = _last_stage(ROOT / "backend" / "Dockerfile")
+    _assert_drops_root_before_entrypoint(stage)
+    assert re.search(r"^USER\s+jtipam$", "\n".join(stage), re.M)
+    # 執行期寫入的 /var/lib/jt-ipam（上傳、稽核錨定、GeoIP）需由 jtipam 擁有
+    assert re.search(r"install\s+-d\b[^\n]*-o\s+jtipam[^\n]*/var/lib/jt-ipam", "\n".join(stage))
+
+
+def test_tryweb_frontend_nginx_runs_as_nonroot_on_unprivileged_port() -> None:
+    stage = _last_stage(ROOT / "frontend" / "Dockerfile")
+    _assert_drops_root_before_entrypoint(stage)
+    assert re.search(r"^USER\s+nginx$", "\n".join(stage), re.M)
+    assert re.search(r"^EXPOSE\s+8080$", "\n".join(stage), re.M)
+    conf = (ROOT / "deploy" / "nginx" / "jt-ipam-docker.conf").read_text()
+    assert re.search(r"^\s*listen\s+8080;", conf, re.M)
+    assert not re.search(r"^\s*listen\s+80;", conf, re.M)
+    main_conf = (ROOT / "deploy" / "nginx" / "nginx-docker-main.conf").read_text()
+    assert "pid /tmp/nginx.pid;" in main_conf
+    # master 以非 root 執行時，pid/暫存路徑不能指到 root-only 位置
+    assert "/var/run/nginx.pid" not in main_conf
+
+
+def test_compose_matches_nonroot_ports_and_docker_socket_group() -> None:
+    compose = (ROOT / "docker-compose.yml").read_text()
+    assert '"8080:8080"' in compose
+    assert "http://localhost:8080/healthz" in compose
+    assert re.search(r"group_add:\s*\n\s*-\s*\"\$\{DOCKER_GID:-", compose)
+    # 舊版 root 建立的 uploads volume 要在 backend 啟動前修正擁有者
+    assert "uploads-init:" in compose
+    assert "service_completed_successfully" in compose
+    assert "chown" in compose
+    assert "10001:10001" in compose

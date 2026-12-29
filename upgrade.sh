@@ -441,6 +441,16 @@ pull_images() {
     fi
 }
 
+sync_docker_gid() {
+    # 後端以非 root（uid 10001）執行；加入 host docker.sock 的群組才能讀容器 log。
+    # uploads volume 的 root 擁有權由 compose 的一次性 uploads-init 服務修正。
+    if [ -f .env ] && [ -S /var/run/docker.sock ]; then
+        local gid
+        gid="$(stat -c '%g' /var/run/docker.sock 2>/dev/null || true)"
+        [ -n "$gid" ] && set_env_value "DOCKER_GID" "$gid" .env
+    fi
+}
+
 recreate_containers() {
     if [ "$CURRENT_CHANNEL" = "offline" ]; then
         header "8. 重建容器 (Applying Offline Containers)"
@@ -602,6 +612,7 @@ main() {
     fi
 
     pull_images
+    sync_docker_gid
     recreate_containers
     run_verification
     cleanup_images

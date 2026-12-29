@@ -42,6 +42,15 @@ COPY scripts/ /app/scripts/
 COPY backend/scripts/docker-entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
+# 以非特權帳號執行（與 systemd 安裝及 deploy/docker 一致）；程式碼維持 root 所有、唯讀，
+# 只有執行期資料目錄（上傳、稽核錨定、GeoIP、匯入暫存）由 jtipam 擁有。
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    HOME=/var/lib/jt-ipam
+RUN useradd --system --uid 10001 --user-group --home-dir /var/lib/jt-ipam --shell /usr/sbin/nologin jtipam \
+    && install -d -o jtipam -g jtipam -m 0750 /var/lib/jt-ipam /var/lib/jt-ipam/uploads
+
+USER jtipam
+
 EXPOSE 8000
 
 ENTRYPOINT ["/entrypoint.sh"]

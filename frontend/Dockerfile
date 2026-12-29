@@ -31,9 +31,14 @@ RUN rm -f /etc/nginx/conf.d/default.conf; \
     apk add --no-cache curl
 
 COPY --from=builder /build/dist /usr/share/nginx/html
+COPY deploy/nginx/nginx-docker-main.conf /etc/nginx/nginx.conf
 COPY deploy/nginx/jt-ipam-docker.conf /etc/nginx/conf.d/jt-ipam.conf
 
-EXPOSE 80
+# nginx 內建的非特權帳號（uid 101）：master 與 worker 都以 nginx 執行，
+# 監聽 8080（>1024）並把 pid、暫存與 log 放到 /tmp 或 stdio（見 main config）。
+USER nginx
+
+EXPOSE 8080
 
 STOPSIGNAL SIGQUIT
 
