@@ -2,7 +2,7 @@ import { apiClient } from "@/api/client";
 import type { RackGroupInfo } from "@/utils/rackGroups";
 import type { FloorObjectType } from "@/utils/floorplan";
 import type { RackStat } from "@/utils/floorStyle";
-import type { SideMount } from "@/utils/sideMount";
+import type { SideMount, TopMount } from "@/utils/sideMount";
 
 /** 機架型態。以 U 計：rack / industrial / lackrack；其餘以「層」計。 */
 export type RackKind = "rack" | "industrial" | "shelf" | "wire_shelf" | "wood_shelf"
@@ -25,6 +25,8 @@ export interface RackDeviceSlot {
   rack_side?: "full" | "left" | "right";
   /** 裝置群組（堆疊／HA／叢集）：機櫃圖用同色括線把同組成員框起來 */
   group?: RackGroupInfo | null;
+  /** 層架同一層裡的上下位置：由層板往上，一層 60 格 */
+  rack_vslot?: number; rack_vslot_span?: number;
   /** 有沒有裝機架耳（安裝托架） */
   rack_ears?: boolean;
   /** 桌上型設備立起來擺：圖轉 90 度 */
@@ -40,6 +42,10 @@ export interface RackDeviceSlot {
 /** 直立裝在側邊走線空間的裝置（長條 PDU）：不佔 U 位 */
 export interface RackSideDevice extends SideMount {
   device_id: string; name: string; type: string; vendor: string | null; model: string | null; primary_ip: string | null; photo?: RackDeviceSlot["photo"];
+}
+
+export interface RackTopDevice extends Omit<TopMount, "rack_face"> {
+  device_id: string; name: string; type: string; vendor: string | null; model: string | null; primary_ip: string | null; rack_face: "front" | "rear"; photo?: RackDeviceSlot["photo"];
 }
 
 export interface RackReservationSlot {
@@ -76,6 +82,8 @@ export interface RackDiagram {
   render_divider_px?: number;
   devices: RackDeviceSlot[];
   side_devices?: RackSideDevice[];
+  /** 放在機櫃頂端的裝置 */
+  top_devices?: RackTopDevice[];
   conflicts: Record<string, unknown>[];
   /** 還沒過期的預留 */
   reservations?: RackReservationSlot[];

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, h, nextTick, onMounted, ref, watch } from "vue";
-import { WIDTH_PARTS, spanFor, slotFor, posFor, rackDefaults, usesLevels, boardDefault, rackPixelHeight, levelEditOrder, slotNotation, RACK_FLOOR_MM } from "@/utils/rackSlots";
+import { RACK_SLOTS, WIDTH_PARTS, spanFor, slotFor, posFor, rackDefaults, usesLevels, boardDefault, rackPixelHeight, slotNotation, RACK_FLOOR_MM } from "@/utils/rackSlots";
 import { FINISHES } from "@/utils/rackFinish";
 import { useI18n } from "vue-i18n";
 import {
@@ -27,12 +27,15 @@ import {
 import { NIcon } from "naive-ui";
 import { RacksIcon, DeleteIcon, PlusIcon, EditIcon, SaveIcon, CancelIcon, LocationsIcon, PinIcon, CheckIcon, CopyIcon, RestoreIcon, ReservedIcon, SearchIcon, SettingsIcon } from "@/icons";
 import { exportTable, type ExportColumn } from "@/utils/tableExport";
+import { rackPictures } from "@/utils/platePictures";
 import { exportRacksSvg, exportRacksPng, exportRacksDrawio } from "@/utils/rackGraphicsExport";
 import { usePinned } from "@/composables/usePinned";
 import { useExportBusy } from "@/composables/useExportBusy";
 import { useRoute, useRouter } from "vue-router";
 import { apiClient, apiErrMsg } from "@/api/client";
+import LevelRowsEditor from "@/components/LevelRowsEditor.vue";
 import RackDiagram from "@/components/RackDiagram.vue";
+import { levelOrder, levelRowsOf, resizeLevelRows, type LevelRow, type SpareRow } from "@/utils/levelRows";
 import RackPowerCard from "@/components/RackPowerCard.vue";
 import RackRoomToolbar from "@/components/RackRoomToolbar.vue";
 import { hasGroups, withoutGroups } from "@/utils/rackGroups";
@@ -249,7 +252,7 @@ const allColumns = computed<DataTableColumns<Rack>>(() => [
   { title: t("nav.locations"), key: "location_name", width: 160,
     render: (r) => (r as any).location_name ?? "—",
     sorter: (a, b) => ((a as any).location_name ?? "").localeCompare((b as any).location_name ?? "") },
-  { title: t("common.name"), key: "name", sorter: (a, b) => a.name.localeCompare(b.name) },
+  { title: t("common.name"), key: "name", minWidth: 120, sorter: (a, b) => a.name.localeCompare(b.name) },
   // 表格裡機櫃與層架混在一起，欄名用中性的「高度」，單位跟著每一列的型態走
   { title: t("racks.height_col"), key: "u_height", width: 100,
     render: (r) => rowsText(r.u_height, (r as any).kind),
@@ -307,6 +310,7 @@ function openCreate() {
     seq: null, kind: "rack", finish: null, width_mm: null, row_height_mm: null, level_heights: null,
     board_mm: null, floor_mm: null,
     depth_mm: null, numbering: "top-down", face: "front", expose_svg: false };
+  resetLevelRows();
   showEdit.value = true;
 }
 function openEdit(r: Rack) {
@@ -322,6 +326,7 @@ function openEdit(r: Rack) {
     numbering: r.numbering ?? "top-down", face: r.face ?? "front",
     expose_svg: r.expose_svg ?? false,
   };
+  resetLevelRows();
   showEdit.value = true;
 }
 // 對外嵌入設定（系統層開關 + token）。機櫃逐櫃開放，但整個功能沒開就一律不給。
@@ -432,24 +437,27 @@ const hasPreset = computed(() => presetsOf.value.length > 0);
 const kindBoard = computed(() => boardDefault(form.value.kind));
 
 const perLevel = ref(false);
-/** 逐層高度的編輯暫存，由第 1 層起算；長度一律跟著層數走。 */
-const levelRows = ref<number[]>([]);
-/** 目前該填幾層 —— 層數改了就補齊或截掉，不要留下對不上的長度。 */
-watch([() => form.value.u_height, () => form.value.kind, perLevel], () => {
-  const n = form.value.u_height || 0;
-  const fill = form.value.row_height_mm || kindDefaults.value.row;
-  const cur = levelRows.value.slice(0, n);
-  while (cur.length < n) cur.push(fill);
-  levelRows.value = cur;
+/** 各層的編輯暫存，由第 1 層起算；每一列記得原本是第幾層，長度一律跟著層數走。
+ *  「各層高度不同」關著時也要跟著層數走：加層、減層時裝置才會留在原本那一層。 */
+const levelRows = ref<LevelRow[]>([]);
+let spareRows: SpareRow[] = [];
+const rowFill = () => form.value.row_height_mm || kindDefaults.value.row;
+/** 開啟編輯時的層數；新增或原本不是層架的，沒有「原本那一層」可言 */
+const levelsBefore = computed(() => (editing.value && usesLevels((editing.value as any).kind) && kindUsesLevels.value ? editing.value.u_height : 0));
+function resetLevelRows() {
+  const mm = form.value.level_heights;
+  perLevel.value = Array.isArray(mm) && mm.length > 0;
+  spareRows = [];
+  levelRows.value = levelRowsOf(kindUsesLevels.value ? form.value.u_height : 0, mm, rowFill());
+}
+watch([() => form.value.u_height, () => form.value.kind], () => {
+  if (!form.value.u_height) return;                 // 欄位清空、還在打字
+  levelRows.value = resizeLevelRows(levelRows.value, kindUsesLevels.value ? form.value.u_height : 0, rowFill(), spareRows);
 });
-watch(() => form.value.level_heights, (v) => {
-  // 開啟編輯時把既有資料帶進來；沒有逐層資料就等於「整台同高」
-  perLevel.value = Array.isArray(v) && v.length > 0;
-  levelRows.value = Array.isArray(v) ? [...v] : [];
-}, { immediate: true });
-/** 編輯列由上而下的順序，跟機櫃圖看到的一致（top-down＝最高層在最上面）。
- *  只動顯示順序，levelRows 仍是第 1 層在索引 0。 */
-const levelRowOrder = computed(() => levelEditOrder(levelRows.value.length, form.value.numbering));
+watch(perLevel, (on) => {
+  // 剛打開「各層高度不同」：從目前的統一層高開始填
+  if (on && !form.value.level_heights?.length) levelRows.value = levelRows.value.map((r) => ({ ...r, mm: rowFill() }));
+});
 /** 「16U」或「4 層」——與 RackDiagram 的標題同一套字。 */
 function rowsText(n: number, kind?: string | null): string {
   return usesLevels(kind) ? t("racks.rows_levels", { n }) : `${n}U`;
@@ -497,6 +505,8 @@ const kindFloor = computed(() => RACK_FLOOR_MM[form.value.kind] ?? 0);
 
 async function submitRack() {
   if (!form.value.name.trim()) { msg.error(t("common.name_required")); return; }
+  // 加層、減層或拖曳過順序：告訴後端每一層原本是第幾層，裝置才會留在原本那一層
+  const order = levelsBefore.value ? levelOrder(levelRows.value, levelsBefore.value) : null;
   const payload = {
     name: form.value.name.trim(),
     u_height: form.value.u_height,
@@ -505,7 +515,8 @@ async function submitRack() {
     seq: form.value.seq ?? null,
     kind: form.value.kind ?? 'rack',
     row_height_mm: form.value.row_height_mm ?? null,
-    level_heights: perLevel.value ? levelRows.value.slice(0, form.value.u_height) : null,
+    level_heights: perLevel.value && kindUsesLevels.value ? levelRows.value.map((r) => r.mm) : null,
+    ...(order ? { level_order: order } : {}),
     board_mm: form.value.board_mm ?? null,
     floor_mm: form.value.floor_mm ?? null,
     finish: FINISHES[form.value.kind] ? (form.value.finish ?? null) : null,
@@ -526,7 +537,7 @@ async function submitRack() {
     // 單櫃檢視與平面圖點選的那一櫃不在 loadRoom 的範圍裡：以前改完顏色、寬度這類設定，
     // 畫面要重新整理才會換（使用者回報）。改的是哪一櫃，就把它在每一處都重畫。
     if (editedId) await refreshRackEverywhere(editedId);
-  } catch (e: any) { msg.error(e?.response?.data?.detail ?? t("errors.server")); }
+  } catch (e) { msg.error(apiErrMsg(e)); }
 }
 async function removeRack(r: Rack) {
   try {
@@ -535,7 +546,7 @@ async function removeRack(r: Rack) {
     if (selected.value === r.id) selected.value = null;
     await refresh();
     if (roomId.value) await loadRoom(roomId.value);
-  } catch (e: any) { msg.error(e?.response?.data?.detail ?? t("errors.server")); }
+  } catch (e) { msg.error(apiErrMsg(e)); }
 }
 
 async function refresh() {
@@ -731,6 +742,16 @@ async function onPickSide(side: "left" | "right", rackId: string, face: "front" 
   pickSide.value = { side_mount: side, side_col: col, side_u: 1, side_len: height, side_flip: false, rack_face: face };
   await loading;
 }
+/** 放在機櫃頂端：預設佔三分之一寬、第一個沒有東西的位置 */
+const pickTop = ref<"front" | "rear" | null>(null);
+async function onPickTop(rackId: string, face: "front" | "rear") {
+  const used = [diagram.value, roomFocus.value, ...roomDiagrams.value].find((x) => x?.rack_id === rackId)?.top_devices ?? [];
+  const at = (d: (typeof used)[number]) => (d.rack_face === face ? d.rack_slot : RACK_SLOTS - d.rack_slot - d.rack_slot_span);
+  const free = [1, 2, 3].find((p) => !used.some((d) => at(d) < slotFor(3, p) + spanFor(3) && slotFor(3, p) < at(d) + d.rack_slot_span)) ?? 1;
+  const loading = onPickEmpty(1, rackId);
+  pickTop.value = face; pickParts.value = 3; pickPos.value = free;
+  await loading;
+}
 // 選了長條 PDU 就帶入它的長度
 watch(() => pickDeviceId.value, async (id) => {
   const model = pickSide.value && pickableDevices.value.find((d) => d.id === id)?.device_model_id;
@@ -745,7 +766,7 @@ const pickDeviceOpts = computed(() => pickableDevices.value.map((d) => ({
   label: d.ip ? `${d.name} — ${d.ip}` : d.name, value: d.id,
 })));
 async function onPickEmpty(u: number, rackId: string, slot?: number) {
-  pickSide.value = null;
+  pickSide.value = null; pickTop.value = null;
   pickEmptyU.value = u;
   pickRackId.value = rackId;
   pickDeviceId.value = null;
@@ -783,7 +804,7 @@ const showReserve = ref(false);
 const reserveDraft = ref<ReservationDraft | null>(null);
 const reserveEdit = ref<Reservation | null>(null);
 const spaceReload = ref(0);
-const roomHasPhotos = computed(() => roomDiagrams.value.some((d) => [...d.devices, ...(d.side_devices ?? [])].some((x) => x.photo)));
+const roomHasPhotos = computed(() => roomDiagrams.value.some((d) => [...d.devices, ...(d.side_devices ?? []), ...(d.top_devices ?? [])].some((x) => x.photo)));
 function openReserve(d: ReservationDraft) { reserveEdit.value = null; reserveDraft.value = d; showReserve.value = true; }
 function openReservation(r: Reservation) { reserveDraft.value = null; reserveEdit.value = r; showReserve.value = true; }
 async function onPickReservation(id: string, rackId: string) {
@@ -813,8 +834,7 @@ async function confirmPickDevice() {
   pickBusy.value = true;
   try {
     await updateDevice(pickDeviceId.value, pickSide.value ? { rack_id: pickRackId.value, ...pickSide.value } : {
-      rack_id: pickRackId.value, u_position: pickEmptyU.value,
-      u_size: Math.max(1, pickDeviceSize.value || 1),
+      rack_id: pickRackId.value, ...(pickTop.value ? { side_mount: "top", rack_face: pickTop.value } : { u_position: pickEmptyU.value, u_size: Math.max(1, pickDeviceSize.value || 1) }),
       rack_slot: slotFor(pickParts.value, pickPos.value),
       rack_slot_span: spanFor(pickParts.value),
     } as any);
@@ -837,21 +857,22 @@ const mergedExportOptions = computed(() => [
   { label: "Markdown (.md)", key: "md" },
   { label: t("export.fmt_txt"), key: "txt" },
 ]);
-const { showGroups, nameAlign } = usePlateStyle();
+const { showGroups, nameAlign, showNames, plateStyle } = usePlateStyle();
 const { exporting: mergedExporting, run: runMergedExport } = useExportBusy();
 function onMergedExport(key: string) { void runMergedExport(() => doMergedExport(key)); }
-function doMergedExport(key: string) {
+function doMergedExport(key: string): unknown {
   if (["svg", "png", "drawio"].includes(key)) {
     if (!roomDiagrams.value.length) return;
     // 文案（「9 層」「頂」）在這裡翻好再交給匯出器 —— utils 不碰 i18n
     const diags = roomDiagrams.value.map((d: any) => ({
       ...(showGroups.value ? d : withoutGroups(d)), rowsLabel: rowsText(d.u_height, d.kind), topLabel: t("racks.level_top"),
+      pictures: rackPictures(document.querySelector<HTMLElement>(`.rack-row [data-rack="${d.rack_id}"]`), plateStyle.value === "line"), hideNames: !showNames.value,
     }));
     const fname = "room-racks";
     // 對齊基準是**像素**（層架的列高是機櫃的好幾倍），匯出器也照像素算
     const al = maxRoomU.value;
     if (key === "svg") exportRacksSvg(diags, al, nameAlign.value, fname);
-    else if (key === "png") exportRacksPng(diags, al, nameAlign.value, fname);
+    else if (key === "png") return exportRacksPng(diags, al, nameAlign.value, fname);
     else exportRacksDrawio(diags, al, nameAlign.value, fname);
     return;
   }
@@ -880,6 +901,8 @@ function doMergedExport(key: string) {
       primary_ip: dev.primary_ip ?? "",
     })).concat((d.side_devices ?? []).map((dev: any) => ({
       rack: d.name, name: dev.name, type: dev.type, u_position: dev.side_u, u_size: dev.side_len, slot: sideText(dev, t), rack_face: dev.rack_face, primary_ip: dev.primary_ip ?? "",
+    })), (d.top_devices ?? []).map((dev: any) => ({
+      rack: d.name, name: dev.name, type: dev.type, u_position: "", u_size: "", slot: sideText({ ...dev, side_mount: "top" }, t), rack_face: dev.rack_face, primary_ip: dev.primary_ip ?? "",
     }))));
   exportTable(fmt, "room-racks", cols, rows, "Racks");
 }
@@ -955,7 +978,7 @@ function doMergedExport(key: string) {
             {{ t("common.cancel") }}
           </n-button>
         </n-space>
-        <rack-diagram :diagram="roomFocus" :editable="isAdmin" @pick-empty="onPickEmpty" @pick-side="onPickSide" @pick-reservation="onPickReservation" />
+        <rack-diagram :diagram="roomFocus" :editable="isAdmin" @pick-empty="onPickEmpty" @pick-side="onPickSide" @pick-top="onPickTop" @pick-reservation="onPickReservation" />
         <RackPowerCard v-if="(roomFocus as any).rack_id" :rack-id="(roomFocus as any).rack_id" />
       </n-card>
 
@@ -972,7 +995,7 @@ function doMergedExport(key: string) {
                 <rack-diagram :diagram="d" :show-legend="false" :editable="isAdmin"
                               :floor-align-to="maxRoomU" :face="mergedFace" :shared-zoom="roomZoom" :controls="false"
                               @measured="onRackMeasured" @update:face="mergedFace = $event"
-                              bare @pick-empty="onPickEmpty" @pick-side="onPickSide" @pick-reservation="onPickReservation">
+                              bare @pick-empty="onPickEmpty" @pick-side="onPickSide" @pick-top="onPickTop" @pick-reservation="onPickReservation">
                   <template #name><span class="merged-rack__name" data-testid="merged-rack-name">{{ d.name }}<span class="merged-rack__u">{{ rowsText(d.u_height, (d as any).kind) }}</span></span></template>
                 </rack-diagram>
               </div>
@@ -991,7 +1014,7 @@ function doMergedExport(key: string) {
                             :show-legend="false" :editable="isAdmin" :floor-align-to="maxRoomU"
                             :face="mergedFace" :shared-zoom="roomZoom"
                             @measured="onRackMeasured" @update:face="mergedFace = $event"
-                            @pick-empty="onPickEmpty" @pick-side="onPickSide" @pick-reservation="onPickReservation" />
+                            @pick-empty="onPickEmpty" @pick-side="onPickSide" @pick-top="onPickTop" @pick-reservation="onPickReservation" />
             </div>
             <!-- 整排機櫃共用一個圖例（不用每櫃都重複） -->
             <div class="rack-legend-shared">
@@ -1008,7 +1031,7 @@ function doMergedExport(key: string) {
 
     <!-- 單一機櫃模式 -->
     <n-spin v-else :show="diagramLoading">
-      <rack-diagram v-if="diagram" :diagram="diagram" :editable="isAdmin" @pick-empty="onPickEmpty" @pick-side="onPickSide" @pick-reservation="onPickReservation" />
+      <rack-diagram v-if="diagram" :diagram="diagram" :editable="isAdmin" @pick-empty="onPickEmpty" @pick-side="onPickSide" @pick-top="onPickTop" @pick-reservation="onPickReservation" />
       <n-card v-else-if="!selected" :title="t('racks.diagram_title')">
         <p style="opacity: 0.7">{{ t("racks.diagram_empty") }}</p>
       </n-card>
@@ -1150,15 +1173,7 @@ function doMergedExport(key: string) {
               <template #suffix>mm</template>
             </n-input-number>
             <!-- 逐層高度：層架的層板一層一層可調，常見裝法是下面留高、上面壓矮 -->
-            <div v-else class="level-rows">
-              <div v-for="i in levelRowOrder" :key="'lv' + i" class="level-row">
-                <span class="level-row__label">{{ t("racks.level_n", { n: i + 1 }) }}</span>
-                <n-input-number v-model:value="levelRows[i]" :min="10" :max="1000" :step="10"
-                                size="small" style="flex: 1 1 0; min-width: 0">
-                  <template #suffix>mm</template>
-                </n-input-number>
-              </div>
-            </div>
+            <LevelRowsEditor v-else v-model:rows="levelRows" :numbering="form.numbering" :editing="levelsBefore > 0" />
             <span class="field-hint">{{ t("racks.per_level_hint") }}</span>
           </div>
         </n-form-item>
@@ -1288,14 +1303,14 @@ function doMergedExport(key: string) {
     </n-modal>
 
     <n-modal v-model:show="showDevicePick" preset="card" style="width: 420px"
-             :title="pickSide ? t('rack_diagram.place_side') : t('racks.place_device') + (pickPosLabel ? ' · ' + pickPosLabel : '')">
+             :title="pickSide ? t('rack_diagram.place_side') : pickTop ? t('rack_diagram.place_top') : t('racks.place_device') + (pickPosLabel ? ' · ' + pickPosLabel : '')">
       <n-form-item :label="t('nav.devices')">
         <n-select v-model:value="pickDeviceId" :options="pickDeviceOpts" filterable
                   :placeholder="t('racks.pick_device_ph')" />
       </n-form-item>
       <SideMountFields v-if="pickSide" v-model:value="pickSide" :rack-height="pickRackHeight" />
       <template v-else>
-      <n-form-item :label="pickUsesLevels ? t('devices.level_size') : t('racks.u_size')">
+      <n-form-item v-if="!pickTop" :label="pickUsesLevels ? t('devices.level_size') : t('racks.u_size')">
         <n-input-number v-model:value="pickDeviceSize" :min="1" :max="20" style="width: 140px" />
       </n-form-item>
       <n-form-item :label="t('devices.rack_width')">
@@ -1306,10 +1321,10 @@ function doMergedExport(key: string) {
                     style="width: 130px" />
         </n-space>
       </n-form-item>
-      <p style="font-size:12px; opacity:.6; margin:0 0 8px">{{ pickUsesLevels ? t("racks.place_device_hint_level") : t("racks.place_device_hint") }}</p>
+      <p style="font-size:12px; opacity:.6; margin:0 0 8px">{{ pickTop ? t("devices.top_hint") : pickUsesLevels ? t("racks.place_device_hint_level") : t("racks.place_device_hint") }}</p>
       </template>
       <n-space justify="end">
-        <n-button v-if="!pickUsesLevels && !pickSide" data-testid="rack-reserve-here" @click="reserveHere"><template #icon><n-icon><ReservedIcon /></n-icon></template>{{ t("rack_space.reserve_here") }}</n-button>
+        <n-button v-if="!pickUsesLevels && !pickSide && !pickTop" data-testid="rack-reserve-here" @click="reserveHere"><template #icon><n-icon><ReservedIcon /></n-icon></template>{{ t("rack_space.reserve_here") }}</n-button>
         <n-button @click="showDevicePick = false"><template #icon><n-icon><CancelIcon /></n-icon></template>{{ t("common.cancel") }}</n-button>
         <n-button type="primary" :disabled="!pickDeviceId" :loading="pickBusy" @click="confirmPickDevice"><template #icon><n-icon><CheckIcon /></n-icon></template>
           {{ t("common.confirm") }}
@@ -1330,9 +1345,6 @@ function doMergedExport(key: string) {
 .per-level-toggle { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 13px; }
 
 /* 逐層高度：層數多時要能捲，不然表單會被撐爆 */
-.level-rows { display: flex; flex-direction: column; gap: 6px; max-height: 260px; overflow-y: auto; }
-.level-row { display: flex; align-items: center; gap: 8px; }
-.level-row__label { flex: 0 0 62px; font-size: 12px; opacity: 0.7; }
 
 /* 說明文字與下一個欄位之間要留白，不然會黏在一起 */
 .field-hint {

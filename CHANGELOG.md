@@ -4,6 +4,93 @@ All notable changes to this project are documented here. The format is loosely
 based on [Keep a Changelog](https://keepachangelog.com/); versions track
 `frontend/package.json` / `backend/app/version.py`.
 
+## [1.0.41] - 2026-12-30
+
+### Added
+- **More Taiwanese brands in the model library**, front and rear drawn from photos of the real devices.
+  - Portwell: ANS network appliances, WEBS and PJAI industrial computers, 22 models.
+  - AEWIN: SCB network appliances, BIS, BAS and MIS servers, 32 models.
+  - IBASE: INA network appliances, AMI, ASB, CMI and EC industrial computers, 11 more models.
+
+### Fixed
+- **Many device pictures were missing when a whole row of racks was shown**: every model was read with its own request, and those above the request rate limit were left without a picture. They are now read together, and a rate-limited read is retried.
+- **A picture of your own did not fill the snack bag**: the white, grey or black background around a product photo is removed, so the print covers the whole bag. Pictures already uploaded do not have to be uploaded again.
+
+## [1.0.40] - 2026-12-30
+
+### Added
+- **The green snack bag of Taiwanese server rooms**: a generic "Green Snack Bag" in the model library, in 40g, 52g and 80g; searching for "snack" finds it.
+  - **Your own picture**: press "Use my own picture" in the device drawing of the device page. A photo is printed on the bag with folds, sealed ends and highlights; a picture with a transparent background is shown as it is.
+  - **Red or yellow bags**: you are asked once more before the picture is used.
+  - **Lying flat**: each size also comes lying flat, for a bag on another device.
+- **On top of the rack**: a new way to mount a device, also through the plus sign on the roof in the rack diagram. It takes no rack units, is drawn at its real size and is part of the exported pictures.
+- **Expiry date and replacement interval**: for UPS batteries, consumables, snack bags and other things that are replaced regularly.
+  - Notices 30 and 7 days before and on the day; the device list can be filtered by it.
+  - "Replaced" on the device page fills in the next expiry date from the interval.
+  - Can be set in bulk and imported from a file.
+
+### Changed
+- Model photos can be changed on the device page, without going to the model library.
+- The note on device drawings now says that they are made with public product specifications and product photos as reference.
+
+### Fixed
+- **Saved system settings take effect at once in every backend process**: for up to a minute, some requests still used the old settings, and reloading the page showed old and new values in turn. This concerned LLM and MCP, notification channels, audit forwarding, the approval policy for IP requests and the source precedence lists.
+- **The "Columns" menu fits into low windows**: when it opened upwards, its first rows were cut off and could not be clicked.
+- **Column order: dropping between two rows works**: the drag used to hang and the order was not saved.
+- On a slow connection, a column order or selection changed just now is no longer overwritten by the older settings that arrive late.
+
+### Security
+- Development tools only: `minimatch` 11.0.25 or later (GHSA-p9q2-3w37-w9wr). It is not part of the web UI that is served.
+
+## [1.0.39] - 2026-12-30
+
+### Added
+- **Supermicro models filled in**: 252 more models, all with realistic drawings.
+  - **Servers**: X11 to X14 and H12 to H14 in 1U, 2U, tower, edge and mini formats, plus GPU servers.
+  - **Multi-node and blade**: BigTwin, GrandTwin, FatTwin, SuperBlade, MicroBlade.
+  - **Storage and chassis**: SSG and ASG series, CSE chassis, JBODs.
+  - **Switches**: SSE series.
+  - **Corrections**: 21 existing drawings follow the photos now, mainly power inlet direction and drive trays.
+- **New model**: Minisforum HM50, with front and rear drawings.
+- **ASRock mini PCs**: 33 models of the DeskMini, DeskMeet, DeskSlim and Jupiter series, all with front and rear drawings.
+- **Printer models filled in**: 1,933 more models of 30 makers, all with realistic drawings.
+  - **Office printers**: laser, ink jet, ink tank, large format and multifunction models of HP, Brother, Epson, Canon, Pantum and Samsung.
+  - **Copiers**: FUJIFILM, Fuji Xerox, Ricoh, Konica Minolta, Canon, Kyocera, Sharp, Toshiba, Xerox, Lexmark, OKI, Riso.
+  - **Label, receipt and card printers**: TSC, GoDEX, Argox, Zebra, SATO, Bixolon, Citizen, Star and others.
+  - A few printers and copiers have no published view of the rear; it is drawn as a plain case without ports.
+- **Device drawings can be exported** as SVG, PNG and draw.io.
+  - Exports of a rack, a shelf or a whole room used to be plain coloured boxes; they now carry the drawings on screen, with drive layouts, expansion cards, bezels and stacking.
+  - The panel drawing on the device page and the zoom window of the model library also have an Export button, with front and rear on one sheet.
+  - In draw.io every device is an object of its own: it can be selected and moved, shows its name and model on hover, and keeps them in its data.
+- **HPE front bezels completed**: from 23 to 109 models, every generation redrawn from photos.
+  - **Servers**: ProLiant Gen8 to Gen12, DL20, DL560, DL580, DX360, DX385, ML350, Apollo 2000 and 4200, SimpliVity 380.
+  - **Storage**: MSA, Nimble, Alletra, Primera, 3PAR 9000 and 20000, StoreOnce. 37 of them showed only the bezel before; taking it off now shows the drives behind.
+- **Stack devices on the same shelf level**: the device form has a new "Stacking" choice for the device it stands on; the position comes from the real size of both.
+  - In the rack picture the upper device stands right on the lower one. When something is already on top, it goes to the right of it.
+  - It can sit on the left, in the centre (default) or on the right, aligned with the real edges of the two devices.
+  - When the stack would be higher than the level it is refused, with the space that is left.
+- **2.5G RJ45 and 1G SFP in the common expansion cards**: 1, 2 or 4 ports each, for PCIe and OCP slots.
+- **Feet of desktop devices**: drawn for more than 250 models (Synology, QNAP, mini PCs and others) and counted in the height on shelves. The outer size of 10 QNAP models follows the maker now.
+- **Take the front bezel off on the device page**: when a device has its bezel fitted, the front picture has a button to take it off or put it back. It changes only the picture, not the setting of the device.
+- **Shelf levels can be dragged into another order**: edit the rack, turn on "Different height per level" and drag the handle on the left, or use the arrow keys. For example, add a tenth level to a shelf with nine and drag it to the bottom.
+  - Devices and reserved space stay on their level, and what stands on top of the shelf stays on top. The list shows which level each one was.
+  - A level with devices on it cannot be dropped; the levels of a device that takes several stay together.
+  - API: `PATCH /racks/{id}` accepts `level_order`.
+- **Where the specifications and drawings are published**: the README and the website now link to the device specifications (CC0 1.0) and device drawings in the GitHub repository.
+
+### Fixed
+- **Exports of wood and wire shelves**: the right post was cut off. PNG exports of rooms with many racks came out blank when they exceeded the browser's size limit; the scale is now reduced automatically.
+- **Drive layouts**: the default layout of Dell R440 and R760 and Lenovo SR650 V2 and V3 was labelled with a different number of drives than the picture shows (R760: 24, drawn 16). The labels are corrected and real 24 x 2.5" and 4 x 3.5" layouts are added.
+- **Shelf pictures**: devices lower than their level floated slightly above the board; all of them stand on it now.
+- **Device page**: the text "common.colon" appeared under the model; times no longer break in the middle.
+- **Upgrade**: on a busy host the backend can take longer to start; the upgrade script no longer reports a failure after 90 seconds. It keeps waiting while the service is running, up to 5 minutes.
+- **Upgrade**: background jobs that run during an upgrade are interrupted, and a weekly one (for example the model library update) then waited another week; they are now run again when the upgrade is done.
+- **Adding a level to a shelf**: changing the number of levels put a device on top of the shelf into the new level; it now stays on top.
+- **Editing a device on a shelf**: a position that is not an even fraction became the full level on saving; it is now kept unless changed.
+- **Expansion cards in upright slots were drawn sideways**: the RJ45, SFP and QSFP sockets now stand upright with the card, with the latch on the side of the circuit board, and sit in the lower half of a full-height bracket as on real cards. This affects every model with vertical slots: desktop cases, tower servers, NAS and industrial PCs.
+- **GeneSys MINI-203B redrawn from photos**: the black block at the top left is gone, the serial port knock-outs are thin outlines, nothing crosses the power supply any more and its inlet faces the right way. MINI-201B, 202B, 204B, 205B and 206B got the same corrections.
+- **Outlines no longer run across the parts in front of them**: about 160 drawings, for example connector plates and labels on printers and storage devices.
+
 ## [1.0.38] - 2026-12-29
 
 ### Added

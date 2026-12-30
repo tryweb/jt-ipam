@@ -1,3 +1,4 @@
+import { ref } from "vue";
 import type { PlateModel } from "@/faceplate";
 import { apiClient } from "@/api/client";
 import { LONG_OP_TIMEOUT_MS } from "@/api/integrations";
@@ -143,6 +144,17 @@ export async function detectDeviceModel(from: DetectFrom): Promise<DetectResult>
   return (await apiClient.get(`${API}/detect`, { params })).data;
 }
 
+/** 零食包：上傳的圖印到包裝上（皺摺、封口、亮面）。其他型號原樣回傳 */
+async function wrapped(id: string, side: "front" | "rear", photo: Blob): Promise<Blob> {
+  const m = await cachedDeviceModel(id), kind = m && (await import("@/faceplate")).bagOf(m);
+  return (kind && (await (await import("@/faceplate/bag")).printOnBag(photo, kind, side === "rear"))) || photo;
+}
+/** 換掉或移除型號的圖，並丟掉畫面上記著的舊圖與舊規格 */
+export async function changeModelImage(id: string, side: "front" | "rear", file: File | null): Promise<void> {
+  if (file) await uploadModelImage(id, side, file); else await deleteModelImage(id, side);
+  forgetModelImage(id); forgetDeviceModel(id);
+}
+
 /** 照片要帶登入權杖才拿得到，不能直接當 <img src>。同一張只抓一次；換照片後用 forgetModelImage 丟掉舊的 */
 const images = new Map<string, Promise<string | null>>();
 export function modelImageUrl(id: string, side: "front" | "rear"): Promise<string | null> {
@@ -150,12 +162,15 @@ export function modelImageUrl(id: string, side: "front" | "rear"): Promise<strin
   let p = images.get(key);
   if (!p) {
     p = apiClient.get<Blob>(`${API}/${id}/image/${side}`, { responseType: "blob" })
-      .then((r) => URL.createObjectURL(r.data)).catch(() => { images.delete(key); return null; });
+      .then(async (r) => URL.createObjectURL(await wrapped(id, side, r.data))).catch(() => { images.delete(key); return null; });
     images.set(key, p);
   }
   return p;
 }
+/** 換過圖就加一：畫面上正在顯示的照片（ModelPhoto）跟著重抓。同一面換第二張時型號的更新時間不會變，不能只看它 */
+export const imageRevision = ref(0);
 export function forgetModelImage(id: string): void {
+  imageRevision.value++;
   for (const side of ["front", "rear"]) {
     const p = images.get(`${id}/${side}`);
     images.delete(`${id}/${side}`);
@@ -163,11 +178,35 @@ export function forgetModelImage(id: string): void {
   }
 }
 
+/** 同一時間要的型號併成一個請求：一整排機櫃有上百種型號，一種一個請求會被頻率限制（429）擋下，圖就少了一大半 */
+const BATCH = 100;
+type Asked = Map<string, { ok: (m: DeviceModel | null) => void; fail: (e: unknown) => void }>;
+let queue: Asked | null = null;
+function readModel(id: string): Promise<DeviceModel | null> {
+  return new Promise((ok, fail) => {
+    if (!queue) {
+      const mine: Asked = new Map();
+      queue = mine;
+      setTimeout(() => {
+        queue = null;
+        const all = [...mine.keys()];
+        for (let i = 0; i < all.length; i += BATCH) {
+          const ids = all.slice(i, i + BATCH);
+          apiClient.get<{ items: DeviceModel[] }>(`${API}/by-ids`, { params: { ids } }).then(({ data }) => {
+            const got = new Map(data.items.map((m) => [m.id, m]));
+            for (const one of ids) mine.get(one)!.ok(got.get(one) ?? null);
+          }).catch((e) => { for (const one of ids) mine.get(one)!.fail(e); });
+        }
+      }, 0);
+    }
+    queue.set(id, { ok, fail });
+  });
+}
 /** 機櫃圖要畫設備圖：同一個型號只讀一次。改過規格後用 forgetDeviceModel 丟掉舊的 */
 const models = new Map<string, Promise<DeviceModel | null>>();
 export function cachedDeviceModel(id: string): Promise<DeviceModel | null> {
   let p = models.get(id);
-  if (!p) models.set(id, p = getDeviceModel(id).then(drawable<DeviceModel | null>).catch(() => { models.delete(id); return null; }));
+  if (!p) models.set(id, p = readModel(id).then(drawable<DeviceModel | null>).catch(() => { models.delete(id); return null; }));
   return p;
 }
 export function forgetDeviceModel(id: string): void { models.delete(id); }
