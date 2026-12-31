@@ -60,7 +60,7 @@ Security headers (CSP, HSTS, X-Frame-Options, etc.) are applied at the nginx lay
 
 ## Side Effects / Tradeoffs
 
-- **Port 80 on host**: The nginx container binds `:80` by default. Changed to `:8080` for environments where `:80` is restricted (non-root docker-proxy).
+- **Port 8080 inside and outside**: The frontend nginx runs as the non-root `nginx` user and listens on `8080` inside the container (unprivileged port). The host publishes `8080:8080`, and the frontend healthcheck probes `http://localhost:8080/healthz`; keep image, nginx config, compose mapping, and healthcheck port in sync when upgrading images.
 - **No built-in TLS**: Users who need HTTPS must add a reverse proxy (haproxy, Traefik, or another nginx) in front of the Docker host. This is by design — Docker TLS termination is a separate concern.
 - **Larger image**: `python:3.12-slim` runtime + all pip dependencies = ~450MB. The native install uses system Python with fewer deps duplicated. Mitigated by multi-stage build (builder image is discarded).
 - **Celery omitted**: No Celery worker service was added because the backend has no Celery app — all background tasks use `asyncio.create_task`.

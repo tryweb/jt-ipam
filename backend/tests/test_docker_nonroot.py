@@ -117,6 +117,14 @@ def test_tryweb_frontend_nginx_runs_as_nonroot_on_unprivileged_port() -> None:
     assert "/var/run/nginx.pid" not in main_conf
 
 
+def test_offline_bundle_template_matches_nonroot_ports_and_healthcheck() -> None:
+    # 離線包由 build-docker-package.sh 產生 docker-compose.yml；upgrade.sh 會等 frontend 變 healthy。
+    # 若模板少了 healthcheck，離線升級會空等 240 秒後才警告。
+    template = (ROOT / "scripts" / "build-docker-package.sh").read_text()
+    assert '\\${FRONTEND_PORT:-8080}:8080' in template
+    assert "http://localhost:8080/healthz" in template
+
+
 def test_compose_matches_nonroot_ports_and_docker_socket_group() -> None:
     compose = (ROOT / "docker-compose.yml").read_text()
     assert '"8080:8080"' in compose
