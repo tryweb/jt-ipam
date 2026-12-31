@@ -4,7 +4,7 @@
 
 jt-ipam frontend image runs nginx as the non-root `nginx` user and listens on port 8080 (see `frontend/Dockerfile` and `deploy/nginx/jt-ipam-docker.conf`). Docker Compose deployments must map `8080:8080` and healthcheck `http://localhost:8080/healthz`.
 
-A deployment can still hold an older `docker-compose.yml` (e.g. `/root/docker-compose.yml` on 172.16.1.20) if an external image updater such as watchtower pulls a new frontend image without refreshing the Compose file.
+A deployment can still hold an older `docker-compose.yml` (the 2026-12-31 incident on 172.16.1.39 / `ipadm-39` kept `/root/docker-compose.yml` from `v1.0.37`) if an external image updater such as watchtower pulls a new frontend image without refreshing the Compose file.
 
 ## Problem
 
@@ -57,9 +57,9 @@ The container listens on 8080; mapping `8080:8080` publishes the port nginx actu
 ## Evidence
 
 - Repository `docker-compose.yml`: frontend `ports: "8080:8080"`, healthcheck `http://localhost:8080/healthz` (commit `aba38634`).
-- Running `jt-ipam-frontend-1`: `Up (healthy)`, `0.0.0.0:8080->8080/tcp`; container nginx config has `listen 8080;`; in-container `curl http://localhost:8080/healthz` → `200`.
+- Workspace verification stack `jt-ipam-frontend-1`: `Up (healthy)`, `0.0.0.0:8080->8080/tcp`; container nginx config has `listen 8080;`; in-container `curl http://localhost:8080/healthz` → `200`.
 - `https://ipadm.tn.everplast.net/` → `200`; `/healthz` → `200`; `/api/v1/addresses` → `401` (auth required, backend reachable).
-- `docs/knowledge/...` incident maintenance report: `everplast-it/docs/knowledge/maintenance/2026-12-31-172-16-1-20-jt-ipam-frontend-port-502.md` (host-side compose fix, backup path).
+- Incident maintenance report: `everplast-it/docs/knowledge/maintenance/2026-12-31-172-16-1-39-jt-ipam-frontend-502-port-fix.md` (host-side compose fix, backup path).
 
 ## Related Files
 
