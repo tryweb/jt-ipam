@@ -9,17 +9,19 @@
  *  - U 編號從上到下標示，符合機房現場認知
  */
 import { computed, ref, watch, onMounted, onBeforeUnmount } from "vue";
-import { RACK_SLOTS, usesLevels, rackPixelHeight, slotNotation, boardList } from "@/utils/rackSlots";
+import { RACK_SLOTS, usesLevels, rackPixelHeight, slotNotation, boardList, isDesk, deskRowText, rackRowNames, rackRowsText } from "@/utils/rackSlots";
 import { alignOf, supportOf } from "@/utils/stacking";
 import { finishColors, normalizeFinish, keyholeTile, PLY_COLOR, ANGLE_HOLE_PITCH_PX, ANGLE_PLY_PX } from "@/utils/rackFinish";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
-import { NCard, NEmpty, NAlert, NSpace, NTooltip, NButton, NButtonGroup, NIcon, NDropdown, NSlider, NPopover } from "naive-ui";
+import { NCard, NEmpty, NAlert, NSpace, NTooltip, NButton, NButtonGroup, NIcon, NDropdown, NPopover } from "naive-ui";
 import { otherFaceHints, type FaceHint } from "@/utils/rackOtherFace";
 import { groupBrackets, hasGroups, withoutGroups, type GroupBracket, type RackGroupInfo } from "@/utils/rackGroups";
 import type { RackDeviceSlot, RackDiagram, RackReservationSlot, RackSideDevice, RackTopDevice } from "@/api/racks";
 import { hasSideChannel, sideBoxes, sideText, topBoxes, type SideBox, type TopBox } from "@/utils/sideMount";
 import { cachedDeviceModel } from "@/api/deviceModels";
+import ZoomSlider from "@/components/ZoomSlider.vue";
+import { useZoomCentre } from "@/composables/useZoomCentre";
 import ModelPhoto from "@/components/ModelPhoto.vue";
 import { usePlateStyle } from "@/composables/usePlateStyle";
 import ModelFaceplate from "@/components/ModelFaceplate.vue";
@@ -29,12 +31,12 @@ import RackGroupsToggle from "@/components/RackGroupsToggle.vue";
 import RackNameAlignPicker from "@/components/RackNameAlign.vue";
 import RackNamesToggle from "@/components/RackNamesToggle.vue";
 import { fmtDate } from "@/utils/datetime";
-import { rackTypeFill as colorFor, RACK_DEVICE_TYPES } from "@/utils/rackColors";
+import { rackTypeFill as colorFor, rackTypeHex, RACK_DEVICE_TYPES } from "@/utils/rackColors";
 import { rackPictures } from "@/utils/platePictures";
-import { exportRacksDrawio, exportRacksPng, exportRacksSvg,
+import { deskFrame, exportRacksDrawio, exportRacksPng, exportRacksSvg,
   type ExportDiagram } from "@/utils/rackGraphicsExport";
 import { exportTable, type ExportColumn } from "@/utils/tableExport";
-import { ExportIcon, EyeIcon, EyeOffIcon, GroupIcon, RacksIcon, SyncIcon } from "@/icons";
+import { CancelIcon, ExportIcon, EyeIcon, EyeOffIcon, GroupIcon, RacksIcon, SyncIcon } from "@/icons";
 import { useExportBusy } from "@/composables/useExportBusy";
 
 // 機櫃中裝置名稱靠左、置中、靠右：全站預設在系統設定，工具列可以改自己的
@@ -59,6 +61,7 @@ const isWood = computed(() => rackKind.value === "wood_shelf");
 const isAngle = computed(() => rackKind.value === "angle_shelf");
 const isKallax = computed(() => rackKind.value === "kallax");
 const isLack = computed(() => rackKind.value === "lackrack");
+const desk = computed(() => isDesk(rackKind.value));      // 辦公桌：桌下、桌面兩層
 /** 標準與工業機櫃的顏色（層架類另有自己的配色，見 finishVars） */
 const cabinetFinish = computed(() => (["rack", "industrial"].includes(rackKind.value) ? normalizeFinish(rackKind.value, (props.diagram as any)?.finish) : null));
 /** 表面顏色換成 CSS 變數（配色與匯出、嵌入圖共用 utils/rackFinish.ts 那一份） */
@@ -100,15 +103,14 @@ const braceStyle = computed(() => {
  *  原本寫死 `Empty (U3)` —— 對層架是錯的字，而且是唯一沒進翻譯的一段。 */
 function cellPosLabel(c: { u: number; isTop: boolean }): string {
   if (c.isTop) return t("racks.level_top");
+  if (desk.value) return deskRowText(c.u, t);
   return isShelf.value ? t("racks.level_at", { n: c.u }) : t("racks.level_at_u", { n: c.u });
 }
 /** 「16U」或「4 層」—— 標題與匯出都叫這支，兩邊不會各寫各的。 */
-function rowsText(n: number, kind?: string | null): string {
-  return usesLevels(kind) ? t("racks.rows_levels", { n }) : `${n}U`;
-}
+const rowsText = (n: number, kind?: string | null): string => rackRowsText(n, kind, t);
 const rowsLabel = computed(() => rowsText(props.diagram?.u_height ?? 0, rackKind.value));
 // 層架不是機櫃 —— 標題寫「機櫃：」會讓人以為型態沒存到。標點交給各語系（中日文全形）。
-const cardTitle = computed(() => t("racks.card_title", {
+const cardTitle = computed(() => desk.value ? t("racks.card_title_desk", { name: props.diagram?.name ?? "" }) : t("racks.card_title", {
   kind: usesLevels(rackKind.value) ? t("racks.card_shelf") : t("racks.card_rack"),   // 單數（英文曾顯示「Racks: TYO-R01」）
   name: props.diagram?.name ?? "", rows: rowsLabel.value,
 }));
@@ -122,7 +124,8 @@ const cardTitle = computed(() => t("racks.card_title", {
 /** 整排並列時不顯示逐櫃工具列：上方已經有共用的一排，而且工具列的寬度會讓卡片
  *  收不進來（窄機櫃旁邊留一大片空白）。 */
 const showControls = computed(() => props.controls && !props.floorAlignTo);
-const ZOOM_MIN = 0.35;
+/** 放大縮小的範圍跟接線圖一樣；手機自動算的比例不會低於 35% */
+const ZOOM_MIN = 0.2, ZOOM_MAX = 2.5, MOBILE_ZOOM_MIN = 0.35;
 /**
  * 手機的預設比例依畫面算，不沿用桌機的 100%（使用者回報手機上太大）：取「寬度放得下、整座
  * 高度一個畫面看得完」的比例，上限 45%、下限 35%（42U 會落在 35%）。拉過拉桿就記住，
@@ -136,7 +139,7 @@ let zoomFromUser = false;
 let zoomAutoSetting = false;
 try {
   const v = Number(localStorage.getItem(ZOOM_KEY));
-  if (v >= ZOOM_MIN && v <= 1) { zoom.value = v; zoomFromUser = true; }
+  if (v >= ZOOM_MIN && v <= ZOOM_MAX) { zoom.value = v; zoomFromUser = true; }
 } catch { /* 隱私模式讀不到就用預設 */ }
 // flush: sync —— 自動套用時要能分辨「程式設的」與「使用者拉的」，非同步的 watch 會錯過旗標
 watch(zoom, (v: number) => {
@@ -269,6 +272,14 @@ const lackParts = computed(() => {
   }
   return tops.length ? { slab, tops, legTop: tops[0] } : null;
 });
+/** 辦公桌：桌面、桌腳、橫樑（背面多走線槽），跟匯出與接線圖同一份形狀 */
+const deskParts = computed(() => {
+  if (!desk.value || !cells.value.length) return null;
+  let y = 0;
+  const rows = cells.value.map((c) => { const r = { y, h: c.px, board: c.board }; y += c.px; return r; });
+  const f = deskFrame(props.diagram as unknown as ExportDiagram, rows, colPx.value, effFace.value);
+  return { ...f, w: colPx.value, h: y - f.y };
+});
 /** KALLAX 直的內隔板：每一條的位置（占設備區寬的比例）、寬 px，以及從哪裡畫到哪裡。
  *  畫在裝置**上面**：資料上的橫向格位是整片寬度切 60 格，隔板不占格位，
  *  蓋在上面才看得出「裝置放在格子裡」。 */
@@ -295,7 +306,7 @@ const kallaxDividers = computed(() => {
 function exportDiagram(): ExportDiagram | null {
   const d = props.diagram as any;
   if (!d) return null;
-  return { ...(showGroups.value ? d : withoutGroups(d)), rowsLabel: rowsText(d.u_height, d.kind), topLabel: t("racks.level_top"),
+  return { ...(showGroups.value ? d : withoutGroups(d)), rowsLabel: rowsText(d.u_height, d.kind), topLabel: t("racks.level_top"), rowNames: rackRowNames(d.kind, t), viewFace: effFace.value,
            pictures: rackPictures(wrapEl.value, plateStyle.value === "line"), hideNames: !showNames.value };
 }
 function exportSvg() {
@@ -331,11 +342,11 @@ function exportData(fmt: "csv" | "xlsx" | "ods" | "md" | "txt") {
   const unit = isShelf.value ? t("racks.levels") : "U";
   const cols: ExportColumn[] = [
     { key: "u_position", label: unit },
-    { key: "u_size", label: `${unit} Size` },
+    { key: "u_size", label: t(isShelf.value ? "racks.size_levels" : "racks.u_size") },
     { key: "slot", label: t("devices.rack_width") },
     { key: "name", label: t("cols.name") },
-    { key: "type", label: t("cols.type") },
-    { key: "rack_face", label: t("racks.face") },
+    { key: "type", label: t("cols.type"), value: (r) => t(`devices.type_${r.type}`, String(r.type ?? "")), fill: (r) => rackTypeHex(r.type) },
+    { key: "rack_face", label: t("racks.face"), value: (r) => t(`racks.face_${r.rack_face === "rear" ? "rear" : "front"}`) },
     { key: "primary_ip", label: "IP" },
     { key: "vendor", label: t("cols.vendor") },
     { key: "model", label: t("cols.model") },
@@ -343,7 +354,7 @@ function exportData(fmt: "csv" | "xlsx" | "ods" | "md" | "txt") {
   const rows = [...d.devices]
     .sort((a, b) => (b.u_position ?? 0) - (a.u_position ?? 0)
                  || (a.rack_slot ?? 0) - (b.rack_slot ?? 0))
-    .map((dev: any) => ({ ...dev, slot: slotNotation(dev) }))
+    .map((dev: any) => ({ ...dev, slot: slotNotation(dev), ...(desk.value ? { u_position: deskRowText(dev.u_position, t) } : {}) }))
     .concat((d.side_devices ?? []).map((dev) => ({ ...dev, slot: sideText(dev, t), u_position: dev.side_u, u_size: dev.side_len })))
     .concat((d.top_devices ?? []).map((dev) => ({ ...dev, slot: sideText({ ...dev, side_mount: "top" }, t), u_position: null, u_size: null })) as any[]);
   exportTable(fmt, `rack-${d.name}`, cols, rows as any, `Rack ${d.name}`);
@@ -381,10 +392,12 @@ interface Props {
   /** compact 並排時（儀表板）傳入該排最高那台的自然高度 px：整排用同一個縮放比例。
    *  不傳就各自縮到放得下 —— 高的被縮、矮的不縮，並排時大小比例就失真了（使用者回報）。 */
   fitTo?: number | null;
+  /** 標題列右邊有「關閉」（從平面圖打開的機櫃） */
+  closable?: boolean;
   /** 縮圖最多畫多高（px）；沒給就用預設。旁邊有表格時給表格的高度，把空間用滿 */
   maxHeight?: number | null;
 }
-const props = withDefaults(defineProps<Props>(), { showLegend: true, editable: false, floorAlignTo: 0, highlightId: null, compact: false, bare: false, face: null, controls: true, sharedZoom: null, fitTo: null, maxHeight: null });
+const props = withDefaults(defineProps<Props>(), { showLegend: true, editable: false, floorAlignTo: 0, highlightId: null, compact: false, bare: false, face: null, controls: true, sharedZoom: null, fitTo: null, maxHeight: null, closable: false });
 const faceView = ref<"front" | "rear">("front");   // 機櫃正面 / 背面切換
 // 打開時先顯示機櫃設定的「預設呈現面」（以前這個設定存了卻沒有作用，每次都從正面開始）
 watch(() => (props.diagram as any)?.rack_id, () => {
@@ -432,6 +445,9 @@ onMounted(() => {
   onBeforeUnmount(() => ro.disconnect());
 });
 const scrollEl = ref<HTMLElement | null>(null);
+/** 自己的工具列放大超過原尺寸時，圖在卡片裡面上下左右捲：捲軸在畫面裡，放大縮小也才能以看到的中心為準（整排的由外層處理） */
+const boxed = computed(() => showControls.value && props.sharedZoom == null && !props.compact && !narrow && zoom.value > 1);
+useZoomCentre(scrollEl, zoom, ".rack-zoom");
 /** 縮圖外框實際有多寬 */
 const availPx = ref(0);
 function autoFitMobile() {
@@ -442,7 +458,7 @@ function autoFitMobile() {
   if (!natW || !natH || !availW) return;
   const availH = Math.max(240, window.innerHeight - 170);   // 扣掉頂列、工具列與卡片標題
   const fit = Math.floor(Math.min(availW / natW, availH / natH) * 20) / 20;
-  const z = Math.min(MOBILE_ZOOM_MAX, Math.max(ZOOM_MIN, fit));
+  const z = Math.min(MOBILE_ZOOM_MAX, Math.max(MOBILE_ZOOM_MIN, fit));
   if (z === zoom.value) return;
   zoomAutoSetting = true;
   zoom.value = z;
@@ -485,6 +501,7 @@ const emit = defineEmits<{
   /** 點側邊的走線空間：直立安裝 */
   (e: "pick-side", side: "left" | "right", rackId: string, face: "front" | "rear"): void;
   (e: "pick-top", rackId: string, face: "front" | "rear"): void;
+  (e: "close"): void;
 }>();
 const hoveredId = ref<string | null>(null);   // hover 某 U → 整台裝置點亮+框線
 
@@ -543,7 +560,7 @@ const conflictLines = computed<string[]>(() => {
     if (c.type === "overlap") {
       const names = (c.device_ids ?? [])
         .map((id: string) => nameOf.get(String(id)) ?? String(id).slice(0, 8)).join("、");
-      return t("rack_diagram.conflict_overlap", { u: c.u, names });
+      return desk.value ? t("rack_diagram.conflict_overlap_at", { pos: deskRowText(c.u, t), names }) : t("rack_diagram.conflict_overlap", { u: c.u, names });
     }
     if (c.type === "out_of_bounds") {
       return t("rack_diagram.conflict_oob",
@@ -729,7 +746,7 @@ function hintLabel(h: FaceHint): string {
   return t(effFace.value === "front" ? "racks.rear_hint" : "racks.front_hint", { n: h.devices.length });
 }
 function hintTitle(h: FaceHint): string {
-  const where = isShelf.value
+  const where = desk.value ? deskRowText(h.from, t) : isShelf.value
     ? (h.from > (props.diagram?.u_height ?? 0) ? t("racks.level_top") : t("racks.level_at", { n: h.from }))
     : (h.from === h.to ? `U${h.from}` : `U${h.from}–U${h.to}`);
   return t(effFace.value === "front" ? "racks.rear_devices_at" : "racks.front_devices_at", { where });
@@ -858,36 +875,35 @@ function goGroup(id: string) {
 
 <template>
   <n-card v-if="diagram" class="rack-diagram-card" :class="{ 'rd-compact': compact, 'rd-bare': bare }"
-          :bordered="!bare">
+          v-fold="bare || compact ? undefined : `rack.${diagram.rack_id}`" :bordered="!bare">
     <!-- 卡片標題要有圖示（同全站；以前用 title 屬性放不進圖示） -->
     <template v-if="!bare" #header>
       <span class="rd-card-title"><n-icon :size="18"><RacksIcon /></n-icon>{{ cardTitle }}</span>
+    </template>
+    <template v-if="closable" #header-extra>
+      <n-button size="small" data-testid="rack-close" @click="emit('close')"><template #icon><n-icon><CancelIcon /></n-icon></template>{{ t("common.close") }}</n-button>
     </template>
     <n-space vertical :size="12">
       <!-- 控制列：自標題列搬到內文最上方。
            用 flex 而不是 n-space：n-space 的每個項目是 block 包 inline-flex，靠 baseline
            對齊，而兩顆按鈕的 line-height 不同（22.4px vs 12px），就會差個 1~2px 對不齊。 -->
       <div v-if="showControls" class="rd-toolbar">
-        <n-button-group size="tiny">
-          <n-button :type="faceView === 'front' ? 'primary' : 'default'" @click="faceView = 'front'">
+        <n-button-group size="small">
+          <n-button :type="faceView === 'front' ? 'primary' : 'default'" :ghost="faceView === 'front'" @click="faceView = 'front'">
             {{ t("racks.face_front") }}
           </n-button>
-          <n-button :type="faceView === 'rear' ? 'primary' : 'default'" @click="faceView = 'rear'">
+          <n-button :type="faceView === 'rear' ? 'primary' : 'default'" :ghost="faceView === 'rear'" @click="faceView = 'rear'">
             {{ t("racks.face_rear") }}<span v-if="hasRear" style="margin-left:3px">•</span>
           </n-button>
         </n-button-group>
-        <span class="zoom-ctl" :title="t('rack_diagram.zoom')">
-          <n-slider v-model:value="zoom" :min="ZOOM_MIN" :max="1" :step="0.05"
-                    :format-tooltip="(v: number) => Math.round(v * 100) + '%'" style="width: 110px" />
-          <span class="zoom-ctl__val">{{ Math.round(zoom * 100) }}%</span>
-        </span>
-        <plate-style-picker v-if="hasPhotos" size="tiny" />
-        <rack-bezel-toggle v-if="hasPhotos" size="tiny" />
-        <rack-names-toggle v-if="hasPhotos" size="tiny" />
-        <rack-name-align-picker size="tiny" :has-photos="hasPhotos" />
-        <rack-groups-toggle v-if="hasGroups(diagram)" size="tiny" />
+        <zoom-slider v-model:value="zoom" :min="ZOOM_MIN" :max="ZOOM_MAX" />
+        <plate-style-picker v-if="hasPhotos" size="small" />
+        <rack-bezel-toggle v-if="hasPhotos" size="small" />
+        <rack-names-toggle v-if="hasPhotos" size="small" />
+        <rack-name-align-picker size="small" :has-photos="hasPhotos" />
+        <rack-groups-toggle v-if="hasGroups(diagram)" size="small" />
         <n-dropdown trigger="click" :options="exportOptions" :disabled="exporting" @select="onExport">
-          <n-button size="tiny" :loading="exporting" :disabled="exporting" :title="t('rack_diagram.export_svg_hint')">
+          <n-button size="small" :loading="exporting" :disabled="exporting" :title="t('rack_diagram.export_svg_hint')">
             <template #icon><n-icon><ExportIcon /></n-icon></template>
             {{ t("common.export") }}
           </n-button>
@@ -913,7 +929,7 @@ function goGroup(id: string) {
       />
 
       <!-- 比卡片寬（手機）時在這一層左右捲：以前整張溢出卡片、頁面又不能橫向捲，右半邊看不到 -->
-      <div v-else ref="scrollEl" class="rack-scroll">
+      <div v-else ref="scrollEl" class="rack-scroll" :class="{ 'rack-scroll--box': boxed }">
       <div v-if="$slots.name" class="rack-caption" :style="frameAt.w ? { marginLeft: frameAt.x * effZoom + 'px', width: frameAt.w * effZoom + 'px' } : undefined"><span><slot name="name" /></span></div>
       <div class="rack-zoom"
            :style="{ height: ownPx * effZoom + 'px', width: ownW * effZoom + 'px',
@@ -925,11 +941,11 @@ function goGroup(id: string) {
           <!-- 編號置中在那一列**自己的**空間（扣掉底下那片板）：機櫃最下面那一 U 底下是 75mm 的底座，
                連板一起置中的話編號會掉進底座裡（使用者回報）。 -->
           <div v-for="cell in cells" :key="'g' + cell.u" class="u-num-out"
-               :style="{ height: cell.px + 'px', paddingBottom: cell.board + 'px', boxSizing: 'border-box' }">{{ cell.isTop ? t("racks.level_top") : cell.u }}</div>
+               :style="{ height: cell.px + 'px', paddingBottom: cell.board + 'px', boxSizing: 'border-box' }">{{ cell.isTop || desk ? cellPosLabel(cell) : cell.u }}</div>
         </div>
         <div class="rack-frame"
              :class="{ 'is-shelf': isShelf, 'is-wire': isWire, 'is-industrial': isIndustrial, 'is-wood': isWood,
-                       'is-angle': isAngle, 'is-kallax': isKallax, 'is-lack': isLack,
+                       'is-angle': isAngle, 'is-kallax': isKallax, 'is-lack': isLack, 'is-desk': desk,
                        'fin-white': cabinetFinish === 'white', 'fin-black': cabinetFinish === 'black' }"
              :style="{ '--rd-col-w': colPx + 'px', '--rd-side': sidePx + 'px', '--rd-row-h': rowPx + 'px',
                        '--rd-board': boardPx + 'px', '--rd-post-top': postTop + 'px',
@@ -953,11 +969,16 @@ function goGroup(id: string) {
             <i v-for="(y, i) in lackParts.tops" :key="'lt' + i" class="lack-top"
                :style="{ top: y + 'px', height: lackParts.slab + 'px' }" aria-hidden="true" />
           </template>
+          <!-- 辦公桌：墊在裝置後面 -->
+          <svg v-if="deskParts" class="desk-frame" data-testid="desk-frame" aria-hidden="true" :style="{ top: 4 + deskParts.y + 'px' }"
+               :width="deskParts.w" :height="deskParts.h + 2" :viewBox="`0 0 ${deskParts.w / deskParts.k} ${(deskParts.h + 2) / deskParts.k}`">
+            <rect v-for="(s, i) in deskParts.shapes" :key="i" :class="s.k" :x="s.x" :y="s.y" :width="s.w" :height="s.h" :rx="s.r || undefined" :fill="s.fill" :stroke="s.line ?? undefined" stroke-width="1.5" />
+          </svg>
           <!-- 頂板：CSS 是用每一列的 border-bottom 畫層板，最上面那片畫不出來 ——
                層架頂端幾乎一定有一片板，少了就像少一層（SVG 那邊是多畫一片解決的）。 -->
           <!-- 開放頂端時**不畫**這片：最上面那一列就是頂板的上面，那裡沒有板。
                11 列的 border-bottom 剛好給出 11 片板（10 層 + 頂板）。 -->
-          <div v-if="isShelf && !openTop" class="shelf-top" aria-hidden="true" />
+          <div v-if="isShelf && !openTop && !desk" class="shelf-top" aria-hidden="true" />
           <!-- 鍍鉻層架的套環：每一片層板的位置各一個（層高逐層可調，不能用固定間距畫） -->
           <i v-for="(y, i) in (isWire ? boundaryTops : [])" :key="'c' + i"
              class="wire-collar" :style="{ top: y + 'px' }" aria-hidden="true" />
@@ -1061,7 +1082,7 @@ function goGroup(id: string) {
                     <div v-if="p.model" class="rt-row"><span>{{ t("cols.model") }}</span><b>{{ p.model }}</b></div>
                   </template>
                   <div v-if="p.primary_ip" class="rt-row"><span>IP</span><b>{{ p.primary_ip }}</b></div>
-                  <div class="rt-row"><span>{{ t("rack_diagram.height") }}</span><b>{{ rowsText(p.u_size, rackKind) }}</b></div>
+                  <div class="rt-row"><span>{{ t(desk ? "devices.level_position" : "rack_diagram.height") }}</span><b>{{ desk ? cellPosLabel(cell) : rowsText(p.u_size, rackKind) }}</b></div>
                   <div v-if="p.group" class="rt-row">
                     <span>{{ t("device_groups.group") }}</span>
                     <b>{{ p.group.name }}{{ p.group.role ? ` · ${t(`device_groups.role_${p.group.role}`)}` : "" }}{{ p.group.order ? ` #${p.group.order}` : "" }}</b>
@@ -1606,6 +1627,17 @@ function goGroup(id: string) {
 .rack-frame.is-lack .u-row:not(.is-top) { background: rgba(127, 127, 127, 0.04) padding-box; }
 .rack-frame.is-lack .u-row.has-board { border-bottom: var(--rd-board) solid transparent; }
 
+/* 辦公桌：桌面與桌腳是一張 SVG，墊在裝置後面；列本身不畫線 */
+.rack-frame.is-desk {
+  position: relative;
+  isolation: isolate;
+  border: none; border-radius: 0; background: transparent;
+  padding: 4px 0;
+}
+.rack-frame.is-desk::after { content: none; }
+.desk-frame { position: absolute; left: 0; z-index: -1; pointer-events: none; overflow: visible; }
+.rack-frame.is-desk .u-row { border-bottom: var(--rd-board, 0px) solid transparent; }
+
 /* 卡片寬度跟著機櫃走：窄機櫃（例如 42 公分的層架）不要再撐滿整欄，旁邊留一大片空白。
    下限是工具列本身的寬度，否則正面／背面、拉桿、匯出會被擠到換行。 */
 .rack-diagram-card {
@@ -1616,9 +1648,6 @@ function goGroup(id: string) {
 /* 有工具列時才需要撐到工具列的寬度，否則按鈕會被擠到換行 */
 .rack-diagram-card:has(.rd-toolbar) { min-width: min(320px, 100%); }
 
-/* 顯示大小拉桿 */
-.zoom-ctl { display: flex; align-items: center; gap: 8px; }
-.zoom-ctl__val { font-size: 11px; opacity: 0.6; min-width: 32px; text-align: right; }
 /* 縮放：transform 會脫離版面流，外層要跟著縮高度，否則下面會留一大塊空白。
    ⚠️ **不可以 overflow:hidden** —— 那個高度只算了各層高度＋層板，沒算外框的 padding、
    邊框與柱腳往下突出的部分，一裁就把三種機架的「腳」都切掉了（看起來像最下一層之後
@@ -1635,6 +1664,7 @@ function goGroup(id: string) {
   -webkit-overflow-scrolling: touch;
   touch-action: pan-x pan-y;
 }
+.rack-scroll--box { overflow-y: auto; max-height: max(360px, calc(100vh - 190px)); }
 /* 縮圖一定放得下，不需要捲：機櫃比名稱窄時，名稱會撐出一條捲軸、還被切掉尾巴 */
 .rd-compact .rack-scroll { overflow: visible; }
 .rack-zoom > .rack-wrap {

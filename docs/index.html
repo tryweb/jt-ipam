@@ -25,6 +25,19 @@
      所以同一段程式對三種語言都成立。 */
   .zh,.en,.ja{display:none}
   body.lang-zh .zh{display:initial}
+  /* 刻意只有中文的區塊（贊助：付款頁只有中文）；英文、日文都不顯示 */
+  .zh-only{display:none}
+  body.lang-zh .zh-only{display:block}
+  /* 最上面的贊助按鈕：寬螢幕在導覽列，窄螢幕導覽列放不下，改放在首屏的按鈕旁 */
+  .zh-only.btn{display:none}                      /* 後面的 .btn 會蓋過 .zh-only，要寫得更明確 */
+  body.lang-zh .zh-only.btn{display:inline-flex}
+  .btn.sp{background:#c25400;border-color:#c25400;color:#fff;box-shadow:none}
+  .btn.sp:hover{background:#a84a00;border-color:#a84a00;color:#fff}
+  .btn.sp-nav,.btn.sp-hero{background:#fff3e6;border-color:#f2bd85;color:#a84a00}
+  .btn.sp-nav:hover,.btn.sp-hero:hover{background:#ffe6cc;border-color:#e9a65f;color:#a84a00}
+  .btn.sp-nav svg,.btn.sp-hero svg{color:#e57000}
+  @media(max-width:1100px){body.lang-zh .zh-only.sp-nav{display:none}}
+  @media(min-width:1101px){body.lang-zh .zh-only.sp-hero{display:none}}
   body.lang-en .en{display:initial}
   body.lang-ja .ja{display:initial}
   .wrap{max-width:1080px;margin:0 auto;padding:0 20px}
@@ -532,12 +545,6 @@
     </span>
     <div class="nav-links">
       <button type="button" class="btn btn-ghost btn-sm nav-menu-btn" aria-expanded="false" aria-controls="mnav"><svg class="i-open" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg><svg class="i-close" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg><span class="zh">選單</span><span class="en">Menu</span><span class="ja">メニュー</span></button>
-      <a href="#features"><span class="zh">特色</span><span class="en">Features</span><span class="ja">機能</span></a>
-      <a href="#integrations"><span class="zh">整合</span><span class="en">Integrations</span><span class="ja">連携</span></a>
-      <a href="#videos"><span class="zh">影片</span><span class="en">Videos</span><span class="ja">動画</span></a>
-      <a href="#screens"><span class="zh">畫面</span><span class="en">Screens</span><span class="ja">画面</span></a>
-      <a href="#enterprise"><span class="zh">企業管理</span><span class="en">Enterprise</span><span class="ja">エンタープライズ</span></a>
-      <a href="#ai">AI</a>
       <a href="#install"><span class="zh">安裝</span><span class="en">Install</span><span class="ja">インストール</span></a>
       <a href="adoption.html"><span class="zh">導入流程</span><span class="en">Roadmap</span><span class="ja">導入ガイド</span></a>
       <a href="integrations.html"><span class="zh">整合導入</span><span class="en">Integ. guide</span><span class="ja">連携ガイド</span></a>
@@ -545,6 +552,7 @@
       <a href="api.html">API</a>
       <a href="compliance.html"><span class="zh">合規對照</span><span class="en">Compliance</span><span class="ja">コンプライアンス</span></a>
       <a class="btn btn-ghost btn-sm" href="https://github.com/jasoncheng7115/jt-ipam" target="_blank" rel="noopener">GitHub</a>
+      <a class="btn btn-sm zh-only sp sp-nav" href="https://p.ecpay.com.tw/4CADF26" target="_blank" rel="noopener"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 21s-7.5-4.6-9.8-9.2C.6 8.4 2.3 4.5 6 4.5c2.5 0 4.6 1.5 6 3.6 1.4-2.1 3.5-3.6 6-3.6 3.7 0 5.4 3.9 3.8 7.3C19.5 16.4 12 21 12 21z"/></svg>贊助</a>
       <span class="langsw">
         <button type="button" id="langBtn" aria-haspopup="listbox" aria-expanded="false" aria-label="Language">
           <span id="langCur">繁體中文</span><span class="chev" aria-hidden="true"></span>
@@ -585,6 +593,7 @@
     <div class="cta">
       <a class="btn btn-primary" href="#install"><span class="zh">一行指令立刻安裝</span><span class="en">Install now in one line</span><span class="ja">一行でいますぐインストール</span></a>
       <a class="btn btn-ghost" href="https://github.com/jasoncheng7115/jt-ipam" target="_blank" rel="noopener"><span class="zh">前往 GitHub 專案</span><span class="en">Go to GitHub project</span><span class="ja">GitHub プロジェクトへ</span></a>
+      <a class="btn zh-only sp sp-hero" href="https://p.ecpay.com.tw/4CADF26" target="_blank" rel="noopener"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 21s-7.5-4.6-9.8-9.2C.6 8.4 2.3 4.5 6 4.5c2.5 0 4.6 1.5 6 3.6 1.4-2.1 3.5-3.6 6-3.6 3.7 0 5.4 3.9 3.8 7.3C19.5 16.4 12 21 12 21z"/></svg>贊助</a>
     </div>
     <!-- hero 輪播：儀表板 / 戰情室 / 機櫃（截圖由 scripts/docs-shots.mjs 在 demo_dataset.py --busy 的資料上拍）-->
     <div class="hero-shot hcar" id="heroCar" role="region" aria-roledescription="carousel"
@@ -1235,6 +1244,15 @@ cd jt-ipam/deploy/docker &amp;&amp; <span class="g">./offline-export.sh</span>  
         <span class="zh"><strong>RHEL / Rocky Linux / AlmaLinux 內網主機</strong>：映像一樣通用。主機沒有 Docker 時，<code>offline-export.sh --rhel 9</code>（或 <code>--rhel 10</code>）會另外打包已驗簽章的 Docker CE 套件與安裝說明（<code>rpm --import docker.gpg &amp;&amp; dnf install ./*.rpm</code>）；裝了 compose 提供者的 Podman 也可以。SELinux 維持 enforcing，firewalld 要自己開 HTTPS / HTTP。</span><span class="en"><strong>Air-gapped RHEL / Rocky Linux / AlmaLinux host</strong>: the same images work. Without Docker on the host, <code>offline-export.sh --rhel 9</code> (or <code>--rhel 10</code>) also packs the signature-checked Docker CE packages and instructions (<code>rpm --import docker.gpg &amp;&amp; dnf install ./*.rpm</code>); Podman with a compose provider works too. SELinux stays enforcing; open HTTPS / HTTP in firewalld yourself.</span><span class="ja"><strong>閉域の RHEL / Rocky Linux / AlmaLinux ホスト</strong>：イメージはそのまま使えます。ホストに Docker がなければ、<code>offline-export.sh --rhel 9</code>（または <code>--rhel 10</code>）で署名確認済みの Docker CE パッケージと手順（<code>rpm --import docker.gpg &amp;&amp; dnf install ./*.rpm</code>）も一緒にまとめます。compose プロバイダーを入れた Podman でも動きます。SELinux は enforcing のまま、firewalld で HTTPS / HTTP は自分で開けてください。</span>
       </p>
     </div>
+  </div>
+</section>
+
+<section id="sponsor" class="zh-only alt" lang="zh-Hant">
+  <div class="wrap" style="text-align:center">
+    <h2>贊助</h2>
+    <p style="max-width:640px;margin:0 auto 18px">這個專案由 Jason Cheng 開發與維護。如果對你有幫助，歡迎贊助，讓專案能持續更新與修補安全問題。</p>
+    <a class="btn sp" href="https://p.ecpay.com.tw/4CADF26" target="_blank" rel="noopener"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 21s-7.5-4.6-9.8-9.2C.6 8.4 2.3 4.5 6 4.5c2.5 0 4.6 1.5 6 3.6 1.4-2.1 3.5-3.6 6-3.6 3.7 0 5.4 3.9 3.8 7.3C19.5 16.4 12 21 12 21z"/></svg>贊助這個專案</a>
+    <p style="margin:16px 0 0;font-size:13px;opacity:.75">支援信用卡、Apple Pay、ATM 虛擬帳號（新台幣）。贊助是自願支持，不包含技術支援或其他服務。</p>
   </div>
 </section>
 
